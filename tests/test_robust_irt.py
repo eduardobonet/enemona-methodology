@@ -328,3 +328,26 @@ def test_recover_params_from_official_scores_recovers_synthetic_3pl() -> None:
     assert float(np.corrcoef(b_h, b_true)[0, 1]) > 0.98
     assert float(np.mean(np.abs(b_h - b_true))) < 0.12
     assert float(np.mean(np.abs(c_h - c_true))) < 0.04
+
+
+def test_score_on_inep_scale_strict_dominance_monotonicity() -> None:
+    """Property test: if X got right every item Y got right plus >=1 more, Score(X) > Score(Y)."""
+    rng = np.random.default_rng(2026)
+    n_items = 44
+    a_log = rng.uniform(0.4, 3.5, size=n_items)
+    b_2009 = np.linspace(-0.5, 3.0, n_items)
+    c = rng.uniform(0.08, 0.28, size=n_items)
+
+    # 30 diverse baseline response sheets spanning low, medium, and near-ceiling raw counts
+    y_sheets = (rng.random((30, n_items)) < rng.uniform(0.15, 0.90, size=(30, 1))).astype(
+        np.float64
+    )
+    base_scores, _ = score_on_inep_scale("MT", a_log, b_2009, c, y_sheets)
+
+    miss_r, miss_c = np.nonzero(y_sheets < 0.5)
+    x_sheets = y_sheets[miss_r].copy()
+    x_sheets[np.arange(len(miss_r)), miss_c] = 1.0
+    flipped_scores, _ = score_on_inep_scale("MT", a_log, b_2009, c, x_sheets)
+
+    deltas = flipped_scores - base_scores[miss_r]
+    assert np.all(deltas > 0.0), f"Strict monotonicity violated: min delta = {deltas.min()}"
