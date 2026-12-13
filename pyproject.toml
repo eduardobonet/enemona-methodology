@@ -1,0 +1,38 @@
+[project]
+name = "enemona"
+version = "0.1.0"
+description = "Enemona — Robust 3PL IRT item-parameter recovery and scoring methodology for biased, poisoned ENEM answer sheets"
+readme = "README.md"
+requires-python = ">=3.12,<3.15"
+dependencies = [
+    "duckdb>=1.2.0",
+    "matplotlib>=3.10.0",
+    "numpy>=2.2.0",
+    "polars>=1.20.0",
+    "pyarrow>=19.0.0",
+    "scipy>=1.15.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3.0",
+    "ruff>=0.9.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/enemona"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
