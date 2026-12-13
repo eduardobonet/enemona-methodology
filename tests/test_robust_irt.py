@@ -5,14 +5,21 @@ from __future__ import annotations
 import numpy as np
 import polars as pl
 import pytest
+from scipy.optimize import check_grad
 
 from enemona.data import AreaDataset
 from enemona.irt import DEFAULT_D, PriorConfig, fit_3pl_mml, icc_3pl, make_normal_quadrature
 from enemona.robust_irt import (
+    INEP_2009_SCALE,
+    INEP_N_QUAD,
+    INEP_QUAD_RANGE,
+    _estimate_empirical_prior_weights,
+    _score_inversion_loss_and_grad,
     compute_item_fisher_se,
     compute_person_fit_lz,
     compute_split_half_lz,
     dedup_cap_responses,
+    detect_abandoned_items_from_scores,
     fit_3pl_mml_robust,
     near_dedup_cap_responses,
     piecewise_unwarp_params,
@@ -351,3 +358,138 @@ def test_score_on_inep_scale_strict_dominance_monotonicity() -> None:
 
     deltas = flipped_scores - base_scores[miss_r]
     assert np.all(deltas > 0.0), f"Strict monotonicity violated: min delta = {deltas.min()}"
+
+
+def test_score_inversion_gradient_matches_finite_difference() -> None:
+    rng = np.random.default_rng(99)
+    n_students, n_items = 60, 10
+    a_t = rng.uniform(0.7, 2.5, size=n_items)
+    b_t = np.linspace(-0.8, 2.2, n_items)
+    c_t = rng.uniform(0.10, 0.25, size=n_items)
+    th = rng.normal(0.5, 0.8, size=n_students)
+    u = (rng.random((n_students, n_items)) < icc_3pl(th, a_t, b_t, c_t, d_const=1.0).T).astype(
+        np.float64
+    )
+    mask = np.ones_like(u, dtype=bool)
+    mask[:30, 2:4] = False
+    mask[30:, 0:2] = False
+    u_masked = np.where(mask, u, np.nan)
+    y, _ = score_on_inep_scale("LC", a_t, b_t, c_t, u_masked, mask)
+    a2009, b2009 = INEP_2009_SCALE["LC"]
+    th_star = (y - b2009) / a2009
+
+    grid, pw = make_normal_quadrature(
+        n_quad=INEP_N_QUAD, low=INEP_QUAD_RANGE[0], high=INEP_QUAD_RANGE[1]
+    )
+    log_pw = np.log(np.maximum(pw, 1e-300))
+    log_emp = np.log(_estimate_empirical_prior_weights(th_star, grid))
+    x_eval = np.concatenate(
+        [
+            np.log(rng.uniform(0.8, 2.2, size=n_items)),
+            rng.uniform(-0.5, 2.0, size=n_items),
+            np.log(rng.uniform(0.12, 0.28, size=n_items) / 0.8),
+        ]
+    )
+
+    for all_obs, lam_eff in [(True, 0.05), (False, 0.05), (False, 0.0)]:
+        if all_obs:
+            u_pos, u_neg = u, 1.0 - u
+        else:
+            u_pos = np.where(mask, u, 0.0)
+            u_neg = np.where(mask, 1.0 - u, 0.0)
+
+        def _f(
+            x: np.ndarray,
+            up: np.ndarray = u_pos,
+            un: np.ndarray = u_neg,
+            ao: bool = all_obs,
+            le: float = lam_eff,
+        ) -> float:
+            val, _ = _score_inversion_loss_and_grad(
+                x, up, un, ao, th_star, grid, log_pw, log_emp, lam_eff=le
+            )
+            return val
+
+        def _g(
+            x: np.ndarray,
+            up: np.ndarray = u_pos,
+            un: np.ndarray = u_neg,
+            ao: bool = all_obs,
+            le: float = lam_eff,
+        ) -> np.ndarray:
+            _, grad = _score_inversion_loss_and_grad(
+                x, up, un, ao, th_star, grid, log_pw, log_emp, lam_eff=le
+            )
+            return grad
+
+        grad_norm = float(np.linalg.norm(_g(x_eval)))
+        err = float(check_grad(_f, _g, x_eval))
+        assert err / max(grad_norm, 1.0) < 1e-5
+
+
+def test_recover_params_observed_mask_nans_nonstandard_pop_and_validation() -> None:
+    rng = np.random.default_rng(2025)
+    n_tr, n_va, n_items = 2000, 1000, 16
+    a_t = rng.uniform(1.0, 2.6, size=n_items)
+    b_t = np.linspace(-0.4, 2.0, n_items)
+    c_t = rng.uniform(0.10, 0.24, size=n_items)
+    # Non-N(0, 1) population with EN/ES missing-by-design tracks
+    th = rng.normal(0.65, 0.72, size=n_tr + n_va)
+    u = (rng.random((n_tr + n_va, n_items)) < icc_3pl(th, a_t, b_t, c_t, d_const=1.0).T).astype(
+        np.float64
+    )
+    mask = np.ones_like(u, dtype=bool)
+    mask[::2, 3:6] = False
+    mask[1::2, 0:3] = False
+    u[~mask] = np.nan
+    y, _ = score_on_inep_scale("LC", a_t, b_t, c_t, u, mask)
+
+    a_h, b_h, c_h, tr_rmse, info = recover_params_from_official_scores(
+        "LC", u[:n_tr], y[:n_tr], mask[:n_tr], lam_nll=1.5, max_iter=250, return_info=True
+    )
+    pred_va, _ = score_on_inep_scale("LC", a_h, b_h, c_h, u[n_tr:], mask[n_tr:])
+    va_rmse = float(np.sqrt(np.mean((pred_va - y[n_tr:]) ** 2)))
+    assert info["nit"] >= 1
+    assert tr_rmse < 0.25 and va_rmse < 0.30
+    assert float(np.corrcoef(a_h, a_t)[0, 1]) > 0.995
+    assert float(np.corrcoef(b_h, b_t)[0, 1]) > 0.97
+
+    # lam_nll=0.0 works cleanly without error
+    a0, b0, c0, rmse0 = recover_params_from_official_scores(
+        "LC", u[:600], y[:600], mask[:600], lam_nll=0.0, max_iter=60
+    )
+    assert np.all(np.isfinite(a0)) and np.all(np.isfinite(b0)) and np.all(np.isfinite(c0))
+    assert rmse0 >= 0.0
+
+    # Input validation checks
+    with pytest.raises(ValueError, match="Unknown ENEM area"):
+        recover_params_from_official_scores("XX", u[:20], y[:20], mask[:20])
+    with pytest.raises(ValueError, match="lam_nll"):
+        recover_params_from_official_scores("LC", u[:20], y[:20], mask[:20], lam_nll=-0.1)
+    with pytest.raises(ValueError, match="non-finite"):
+        recover_params_from_official_scores("LC", u[:20], y[:20], None)
+    with pytest.raises(ValueError, match="2D"):
+        recover_params_from_official_scores("LC", u[0], y[:1])
+    with pytest.raises(ValueError, match="scores length"):
+        recover_params_from_official_scores("LC", u[:20], y[:10], mask[:20])
+
+
+def test_detect_abandoned_items_from_scores() -> None:
+    rng = np.random.default_rng(314)
+    n_items = 10
+    a_t = rng.uniform(1.0, 2.2, size=n_items)
+    b_t = np.linspace(-1.0, 1.5, n_items)
+    c_t = np.full(n_items, 0.18)
+    # Generate 4000 responses over 10 items so exact k=1 pairs exist for every item
+    th = rng.normal(0.0, 1.0, size=4000)
+    u = (rng.random((4000, n_items)) < icc_3pl(th, a_t, b_t, c_t, d_const=1.0).T).astype(np.float64)
+    # Exclude item 3 from official scoring (simulating non-'X' abandoned item)
+    active_true = np.ones(n_items, dtype=bool)
+    active_true[3] = False
+    y, _ = score_on_inep_scale(
+        "MT", a_t[active_true], b_t[active_true], c_t[active_true], u[:, active_true]
+    )
+    y_round = np.round(y, 1)
+
+    detected = detect_abandoned_items_from_scores(u, y_round)
+    np.testing.assert_array_equal(detected, active_true)

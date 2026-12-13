@@ -10,7 +10,7 @@
 
 ## Technical Reports
 
-- **English (Peer-Reviewed Technical Report):** [docs/technical_report.md](docs/technical_report.md)
+- **English (Internally Audited Technical Report):** [docs/technical_report.md](docs/technical_report.md)
 - **Português (PT-BR — inclui Guia Descomplicado para o Ensino Médio):** [docs/technical_report_pt_br.md](docs/technical_report_pt_br.md)
 - **Supporting Research Docs:** [docs/research_plan.md](docs/research_plan.md) | [docs/literature_review.md](docs/literature_review.md) | [docs/biased_sample_irt_theory.md](docs/biased_sample_irt_theory.md) | [docs/gcs_data_index.md](docs/gcs_data_index.md)
 
@@ -25,7 +25,7 @@
   - `fit_3pl_mml_robust` (3-component Contamination-Mixture 3PL EM + observed-midpoint split-half Drasgow $l_z$ filtering).
   - `piecewise_unwarp_params` ($C^\infty$ two-slope item-bank unwarping with exact median recentering and local Jacobian).
   - `compute_item_fisher_se` (log-$a$ reparameterized complete-data MAP/Fisher SEs).
-  - `recover_params_from_official_scores` (hybrid differentiable EAP score-inversion + marginal NLL for pre-2020 item-bank recovery).
+  - `detect_abandoned_items_from_scores` & `recover_params_from_official_scores` (exact zero-effect abandoned-item detection + warm-started hybrid differentiable EAP score-inversion with empirical-density NLL for pre-2020 item-bank recovery).
   - `score_on_inep_scale` (exact INEP 2009 production EAP engine verified to `0.0250 pt` MAE across all 4 areas of 2020 & 2021).
 
 ---

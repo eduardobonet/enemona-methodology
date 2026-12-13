@@ -6,7 +6,7 @@ This document synthesizes (1) the baseline established in Eduardo Bonet's 2015 t
 
 ## 1. Baseline Prior Art: *Quero Minha Nota* (Bonet, 2015)
 
-Source: [research/PFC-20151-EduardoFelipeEwertBonet.pdf](file:///Users/eduardobonet/personal_git_tree/enem_aberto/research/PFC-20151-EduardoFelipeEwertBonet.pdf) (*Quero Minha Nota: Estimando a nota do ENEM através de um algoritmo colaborativo*, UFSC / Tuneduc, July 2015).
+Source: `research/PFC-20151-EduardoFelipeEwertBonet.pdf` (*Quero Minha Nota: Estimando a nota do ENEM através de um algoritmo colaborativo*, UFSC / Tuneduc, July 2015; archived in the legacy research repository).
 
 ### 1.1 Problem Framing (Chapters 1 & 3)
 - Since its 2009 overhaul, ENEM uses a **3-Parameter Logistic (3PL)** IRT model so scores are comparable across editions and resistant to lucky guessing ("chute").
@@ -51,7 +51,7 @@ From INEP's *Notas Técnicas* on TRI (2011/2012+) and foundational Brazilian psy
 ### 2.2 Major Microdata Shift Since 2015: Official `NU_PARAM_A/B/C` Released (2020+)
 - **2009–2019**: INEP did **not** include official item parameters in public microdata (confirmed in our `raw_data/2017/DADOS/ITENS_PROVA_2017.csv`, which has `CO_POSICAO;SG_AREA;CO_ITEM;TX_GABARITO;CO_HABILIDADE;TX_COR;CO_PROVA;TP_LINGUA;IN_ITEM_ABAN/IN_ITEM_ADAPTADO` only). Researchers had to use restricted SEDAP access or reverse-engineer parameters from microdata.
 - **2020–2023+ (Post-LGPD Transparency Shift)**: Even while anonymizing/removing certain individual/school variables under LGPD (2021–2022), INEP began releasing **`NU_PARAM_A`, `NU_PARAM_B`, `NU_PARAM_C`** (alongside `IN_ITEM_ABAN` and `TX_MOTIVO_ABAN`) inside `ITENS_PROVA_<year>.csv`!
-- **Strategic implication for Enem Aberto**:
+- **Strategic implication for Enemona**:
   - **2017** is an ideal development testbed where parameters are hidden (true reverse-engineering setting), validated via official `NU_NOTA_*` reconstruction.
   - **2020–2023** (Milestone M3) provide **exact official INEP ground-truth `(a, b, c)`** to audit whether our recovered parameters match INEP's BNI parameters directly, not just up to score equivalence!
 

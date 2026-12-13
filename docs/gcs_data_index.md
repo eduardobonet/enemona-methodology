@@ -4,10 +4,10 @@ Catalog of pristine ENEM microdata stored in Google Cloud Storage so local disk 
 
 - **Bucket**: `gs://enem-microdados-pristinos/`
 - **Region**: `EUROPE-WEST4` (Netherlands) | **Storage Class**: `NEARLINE` | **Requester Pays**: `true`
-- **GCP Project**: `enem-aberto` | **Account**: `e.f.bonet@gmail.com`
+- **GCP Project**: `<private-gcp-project>` | **Access**: Requester-pays private archive (see internal ops runbook for account/project flags)
 - **Total Stored (as of 2026-12-13)**: 379 objects, **30.82 GiB**
 
-> Always pass `--account=e.f.bonet@gmail.com --project=enem-aberto` (and `--billing-project=enem-aberto` from GCE VMs) when accessing this requester-pays bucket.
+> Pass the configured `--account` and `--project` (and `--billing-project` from GCE VMs) flags when accessing this requester-pays bucket.
 
 ---
 

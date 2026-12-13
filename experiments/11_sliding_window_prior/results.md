@@ -1,55 +1,93 @@
-# Experiment 11 — 3-Year Sliding-Window Prior Bank (Score-Inverted Pre-2020 Weights)
+# Experiment 11: Gapped 3-Edition Historical Prior Banks (Hardened Multi-Seed Audit)
 
-**Script**: [`run.py`](run.py) | **Raw metrics**: [`metrics.json`](metrics.json) | **Runtime**: `245.4s` (local CPU, `\$0.00`)
-**Goal**: Test whether replacing single-year blind anchoring (`t-1` or `t-2`) with a **3-year sliding window** — using exact official `NU_PARAM_B/C` for `2020+` and hybrid EAP score-inverted parameters (`recover_params_from_official_scores`) for pre-2020 editions (`2014`, `2015`, `2017`) — improves blind accuracy across two out-of-time target years (`ENEM 2020` and `ENEM 2021`) and under realistic 2-year INEP publication delays (Lag-2+, zero `t-1` data).
+**Runtime:** `901.6s` | **Seeds per cell:** `M = 5` (mean ± 1 SD) | **Pipeline:** Full Hardened `M2` (`dedup_cap_responses` + `near_dedup_cap_responses` + leak-free per-prior `c_mean` + 3-component Mixture EM + split-half `l_z` + piecewise unwarping).
 
----
-
-## Part 1: Validation of Pre-2020 Score-Inversion Recovery (on 2020 Official Ground Truth)
-
-`recover_params_from_official_scores` minimizes exact differentiable EAP score-inversion MSE plus a light marginal NLL term (`lam_nll = 0.05`) on `30,000` students per area. Validated against exact 2020 official `NU_PARAM_A/B/C`, it eliminates the `+23%–38%` spread inflation of standalone MML:
-
-| 2020 Area | $r(a)$ | $r(b)$ | `b_MAE` | `c_MAE` | Score RMSE | Spread Error vs. Official |
-| :---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| **MT** | `0.99999` | `0.9943` | `0.0595` | `0.0179` | `0.032 pt` | **`-0.95%`** (was `-10.0%`) |
-| **CN** | `0.99999` | `0.9492` | `0.0815` | `0.0188` | `0.038 pt` | **`+3.42%`** (was `+23.1%`) |
-| **CH** | `0.97407` | `0.9787` | `0.0852` | `0.0244` | `0.374 pt` | **`+0.07%`** (was `+26.3%`) |
-| **LC** | `1.00000` | `0.9975` | `0.0557` | `0.0166` | `0.034 pt` | **`+5.88%`** (was `+38.4%`) |
-
-### 5-Edition Official/Recovered Item-Bank Trajectory (`Q50` and `Q85 - Q15` Spread)
-
-| Area | `2014` (Rec.) | `2015` (Rec.) | `2017` (Rec.) | `2020` (Official) | `2021` (Official) | Pattern |
-| :---: | :---: | :---: | :---: | :---: | :---: | :--- |
-| **MT** | `+2.06` (`1.86`) | `+2.29` (`2.55`) | `+2.24` (`2.16`) | `+1.87` (`1.79`) | `+1.78` (`1.17`) | **Secular downward trend** (easier & narrower over time) |
-| **CN** | `+1.44` (`1.55`) | `+1.46` (`1.41`) | `+1.61` (`1.58`) | `+1.24` (`1.27`) | `+1.57` (`1.36`) | Stationary (~`+1.45–1.60`); `2020` was an easy outlier |
-| **CH** | `+1.22` (`1.47`) | `+1.25` (`1.00`) | `+1.11` (`1.71`) | `+1.22` (`1.27`) | `+1.08` (`1.18`) | Stationary (~`+1.10–1.25`) |
-| **LC** | `+0.72` (`1.68`) | `+0.72` (`1.99`) | `+0.61` (`1.39`) | `+1.06` (`1.65`) | `+0.77` (`1.46`) | Stationary (~`+0.65–0.77`); `2020` was a hard outlier |
+> **Terminology & Lag Transparency:** Because our cached archive covers `{2014, 2015, 2017, 2020, 2021}` (missing `2016, 2018, 2019`), these 3-edition averages are **gapped historical banks**, not consecutive 3-year sliding windows:
+> - **`Bank3Ed_15_17_20` (for 2021):** lags `(t-1, t-4, t-6)` (mean age `3.7` yrs; combines 2020 official + score-inverted 2015/2017).
+> - **`Bank3Ed_14_15_17` (for 2021, zero 2020 data):** lags `(t-4, t-6, t-7)` (mean age `5.7` yrs; 100% score-inverted pre-2020).
+> - **`Bank3Ed_14_15_17` (for 2020):** lags `(t-3, t-5, t-6)` (mean age `4.7` yrs) vs. `Single_2017_Lag3` (`t-3`).
 
 ---
 
-## Part 2 & Part 3: Out-of-Time Results on ENEM 2021 & ENEM 2020 (`S2` Severe Bias + 15% Poison)
+## Part 1: Pre-2020 Abandoned-Item Detection & Hardened Score-Inversion Validation
 
-### Target Year 1: ENEM 2021 (`N = 10,000`, 20k Held-Out Test)
+### 1A. Validation on ENEM 2020 (Disjoint 30k Train / 20k Held-Out Val vs. Official `NU_PARAM_A/B/C`)
 
-| 2021 Area | `Single 2020` (Lag-1) ALL / Top-1% | **`3-Yr Window` (15,17,20; Lag-1)** ALL / Top-1% | `Single 2017` (Lag-2+) ALL / Top-1% | **`3-Yr Window` (14,15,17; Lag-2+)** ALL / Top-1% | `Oracle` (Diagnostic Only) ALL / Top-1% |
+| 2020 Area | Converged (iters) | `a_r` | `b_r` | `b_MAE` | `c_r` | `c_MAE` | `Q50` Err | Spread Err | Train RMSE | Held-Out RMSE |
+| :---: | :---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **MT** | `False` (`500`) | `0.999976` | `0.99364` | `0.0619` | `0.8609` | `0.0185` | `-0.86 pt` | `-0.89%` | `0.0368 pt` | **`0.0373 pt`** |
+| **CN** | `False` (`500`) | `0.999979` | `0.93408` | `0.0849` | `0.9291` | `0.0180` | `-0.06 pt` | `+0.26%` | `0.0365 pt` | **`0.0367 pt`** |
+| **CH** | `False` (`500`) | `0.999996` | `0.99548` | `0.0552` | `0.9101` | `0.0199` | `+3.27 pt` | `-0.79%` | `0.0361 pt` | **`0.0363 pt`** |
+| **LC** | `False` (`500`) | `0.999999` | `0.99664` | `0.0602` | `0.9380` | `0.0171` | `-10.47 pt` | `+5.61%` | `0.0315 pt` | **`0.0317 pt`** |
+
+### 1B. Pre-2020 Recovery Diagnostics (After Exact Zero-Effect Abandoned-Item Filtering)
+
+Using `detect_abandoned_items_from_scores` (validated to `8/8` exact match against official `IN_ITEM_ABAN == 1` on 2020–2021), we detected and excluded **8 non-`'X'` abandoned items** across `2014`, `2015`, and `2017` before score-inversion:
+
+| Year | Area | Active / Total | Detected Abandoned Indices | Converged (iters) | Held-Out RMSE | `Q50` | `Q85−Q15` Spread | `c_mean` |
+| :---: | :---: | :---: | :--- | :---: | ---: | ---: | ---: | ---: |
+| `2014` | **MT** | `44/45` | `[27]` | `False` (`500`) | `0.1386 pt` | `+1.998` | `1.791` | `0.1590` |
+| `2014` | **CN** | `43/45` | `[5, 7]` | `False` (`500`) | `0.0538 pt` | `+1.393` | `1.515` | `0.1612` |
+| `2014` | **CH** | `45/45` | `[]` | `False` (`500`) | `0.0331 pt` | `+1.202` | `1.472` | `0.1664` |
+| `2014` | **LC** | `49/50` | `[29]` | `False` (`500`) | `0.0365 pt` | `+0.684` | `1.566` | `0.1469` |
+| `2015` | **MT** | `45/45` | `[]` | `False` (`500`) | `0.5929 pt` | `+2.312` | `2.559` | `0.1828` |
+| `2015` | **CN** | `45/45` | `[]` | `False` (`500`) | `0.2002 pt` | `+1.439` | `1.441` | `0.1613` |
+| `2015` | **CH** | `45/45` | `[]` | `False` (`500`) | `0.0345 pt` | `+1.254` | `1.018` | `0.1836` |
+| `2015` | **LC** | `50/50` | `[]` | `False` (`500`) | `0.0466 pt` | `+0.711` | `1.984` | `0.1681` |
+| `2017` | **MT** | `44/45` | `[7]` | `False` (`500`) | `0.0675 pt` | `+2.198` | `1.823` | `0.1682` |
+| `2017` | **CN** | `44/45` | `[19]` | `False` (`500`) | `0.1674 pt` | `+1.571` | `1.406` | `0.1575` |
+| `2017` | **CH** | `43/45` | `[22, 35]` | `False` (`500`) | `0.0342 pt` | `+1.019` | `1.483` | `0.1402` |
+| `2017` | **LC** | `50/50` | `[]` | `False` (`500`) | `0.0326 pt` | `+0.601` | `1.394` | `0.1331` |
+
+### 1C. 5-Edition Item-Bank Trajectory (`Q50` / `Q85−Q15` Spread)
+
+| Area | 2014 *(inv)* | 2015 *(inv)* | 2017 *(inv)* | 2020 *(official)* | 2021 *(official)* |
 | :---: | :---: | :---: | :---: | :---: | :---: |
-| **MT** | **`42.7`** / **`19.1`** | `48.8` / `53.4` | **`35.9`** / `58.3` | `55.2` / `63.9` | `21.7` / `20.2` |
-| **CN** | `17.8` / `49.5` | `18.6` / **`23.6`** | `26.6` / **`8.2`** | **`20.1`** / **`15.0`** | `18.7` / `15.5` |
-| **CH** | `16.1` / `6.5` | **`13.0`** / **`5.6`** | `24.9` / `17.4` | **`18.6`** / **`9.4`** | `10.0` / `15.5` |
-| **LC** | `16.6` / `18.8` | **`9.2`** / **`10.6`** | `14.8` / `51.5` | **`13.4`** / **`21.0`** | `14.1` / `14.0` |
+| **MT** | `+2.00` / `1.79` | `+2.31` / `2.56` | `+2.20` / `1.82` | `+1.87` / `1.79` | `+1.78` / `1.17` |
+| **CN** | `+1.39` / `1.51` | `+1.44` / `1.44` | `+1.57` / `1.41` | `+1.24` / `1.27` | `+1.57` / `1.36` |
+| **CH** | `+1.20` / `1.47` | `+1.25` / `1.02` | `+1.02` / `1.48` | `+1.22` / `1.27` | `+1.08` / `1.18` |
+| **LC** | `+0.68` / `1.57` | `+0.71` / `1.98` | `+0.60` / `1.39` | `+1.06` / `1.65` | `+0.77` / `1.46` |
 
-### Target Year 2: ENEM 2020 (`N = 10,000`, 20k Held-Out Test — 4/4 Clean Sweep!)
+---
 
-| 2020 Area | `Single 2017` ALL / Top-1% | **`3-Yr Window` (`2014, 2015, 2017`)** ALL / Top-1% | `Oracle` (Diagnostic Only) ALL / Top-1% |
-| :---: | :---: | :---: | :---: |
-| **MT** | `21.0` / `34.2` | **`20.3`** / **`34.1`** | `18.5` / `18.2` |
-| **CN** | `32.7` / `39.0` | **`24.0`** / **`23.9`** | `15.4` / `15.1` |
-| **CH** | `22.3` / `22.1` | **`16.0`** / **`11.0`** | `17.0` / `6.9` |
-| **LC** | `24.8` / `60.1` | **`19.0`** / **`37.3`** | `26.6` / `8.3` |
+## Part 2: Out-of-Time ENEM 2021 — All 4 Areas × `S0 / S1 / S2` (`M = 5` Seeds, Mean ± SD)
 
-## Key Takeaways
-1. **Huge win on stationary areas (`CN`, `CH`, `LC`) and 4/4 sweep on `2020`**: Averaging 3 prior years neutralizes single-year outliers like `2020 CN` (cutting 2021 Top-1% error **`49.5 → 23.6` Lag-1 / `15.0` Lag-2+**) and `2020 LC` (cutting 2021 ALL **`16.6 → 9.2`**, Top-1% **`18.8 → 10.6`**), and cuts 2020 average ALL MAE across all 4 areas from **`25.2 → 19.8 pts`** (and Top-1% from **`38.9 → 26.6 pts`**).
-2. **Viable under realistic 2-year INEP delays (zero `t-1` data)**: Even with ZERO 2020 data (`Window_3yr_Lag2 = {2014, 2015, 2017}`), `2021` Blind ALL MAE stays at **`13.4` (`LC`)**, **`18.6` (`CH`)**, and **`20.1` (`CN`)** — beating `Single_2017` on all three by `1.4–6.5 pts` (and slashing Top-1% by `8–30.5 pts`!).
-3. **Important caveat — secular drift in `MT`**: Because INEP steadily eased and narrowed `MT` from `2015` (`Q50 = +2.29, spread = 2.55`) to `2021` (`+1.78, 1.17`), pulling 4–7-year-old `2014–2015` `MT` editions into `2021` hurts `MT` (`42.7 → 48.8 / 55.2`). Using **3 consecutive recent editions** (e.g. `t-2, t-3, t-4` once consecutive years are cached, or exponentially weighted recency) captures the variance reduction of a sliding window while minimizing stale-regime lag on drifting areas like `MT`.
+| Area | Scenario | Bias | `Single_2020` (t-1) ALL / Top-1% | `Bank3Ed {15,17,20}` ALL / Top-1% | `Single_2017` (t-4) ALL / Top-1% | `Bank3Ed {14,15,17}` (Lag 4+) ALL / Top-1% | `Oracle` *(Diag.)* ALL / Top-1% |
+| :---: | :--- | ---: | :---: | :---: | :---: | :---: | :---: |
+| **MT** | `S0_SRS` | `+0.2` | `21.4±2.0` / `15.7` | `24.9±2.4` / `59.2` | `16.5±0.2` / `62.3` | `32.1±2.6` / `64.5` | `24.4±1.8` / `23.6` |
+| **MT** | `S1_Mod_10pct` | `+75.5` | `32.8±2.2` / `18.3` | `36.9±2.3` / `58.5` | `22.3±1.6` / `61.2` | `43.2±2.1` / `64.7` | `19.0±0.7` / `20.5` |
+| **MT** | `S2_Sev_15pct` | `+183.3` | `36.0±3.7` / `19.0` | `42.5±4.0` / `59.4` | `28.2±3.5` / `62.3` | `47.6±3.8` / `65.7` | `20.7±1.7` / `22.0` |
+| **CN** | `S0_SRS` | `+0.5` | `12.6±0.6` / `39.3` | `11.2±0.6` / `16.3` | `23.9±1.5` / `6.5` | `13.3±1.1` / `9.7` | `11.2±1.2` / `6.6` |
+| **CN** | `S1_Mod_10pct` | `+54.2` | `16.3±0.8` / `40.7` | `12.4±0.9` / `17.9` | `20.4±1.5` / `7.1` | `13.0±1.1` / `11.7` | `13.7±0.5` / `7.7` |
+| **CN** | `S2_Sev_15pct` | `+135.0` | `17.5±0.9` / `47.7` | `18.3±1.2` / `24.9` | `29.5±2.0` / `9.5` | `20.6±1.5` / `18.1` | `17.1±1.2` / `13.7` |
+| **CH** | `S0_SRS` | `+0.4` | `21.1±1.6` / `27.8` | `12.2±0.6` / `17.9` | `12.7±1.1` / `18.6` | `12.7±0.6` / `25.3` | `9.2±0.9` / `9.9` |
+| **CH** | `S1_Mod_10pct` | `+63.8` | `24.4±0.9` / `23.2` | `12.7±0.7` / `13.0` | `13.5±1.1` / `14.8` | `12.4±0.4` / `20.7` | `11.0±0.7` / `7.2` |
+| **CH** | `S2_Sev_15pct` | `+134.1` | `17.2±0.8` / `8.9` | `14.9±0.7` / `7.2` | `22.7±1.6` / `10.5` | `19.4±1.2` / `13.5` | `9.6±0.9` / `11.5` |
+| **LC** | `S0_SRS` | `+0.4` | `16.5±0.9` / `19.4` | `6.9±0.5` / `9.3` | `17.7±0.6` / `50.9` | `12.3±0.6` / `24.6` | `7.6±0.5` / `12.2` |
+| **LC** | `S1_Mod_10pct` | `+51.4` | `16.0±1.9` / `19.3` | `7.8±0.8` / `10.0` | `17.5±0.8` / `51.8` | `13.0±1.2` / `25.2` | `9.8±1.4` / `12.7` |
+| **LC** | `S2_Sev_15pct` | `+107.0` | `17.1±1.6` / `16.8` | `9.6±1.2` / `12.7` | `16.2±2.1` / `53.4` | `13.6±1.6` / `27.2` | `13.2±2.5` / `16.2` |
 
-![Single-Year vs 3-Year Sliding Window on ENEM 2021 and 2020](fig1_sliding_window_2021_and_2020.png)
+### Part 2B: 2021 `MT` Key Adversarial Scenarios (`P0–P4`, `M = 5` Seeds, Leak-Free Per-Prior `c_mean`)
+
+Disclosing `MT`'s secular downward drift honestly: because `2014–2017` `MT` editions were substantially harder and wider than `2021 MT`, pooling them degrades both ALL MAE and `850+` MAE on `2021 MT` across all five adversarial scenarios:
+
+| 2021 `MT` Scenario | `Single_2020` ALL (`850+`) | `Bank3Ed {15,17,20}` ALL (`850+`) | `Bank3Ed {14,15,17}` ALL (`850+`) | `Oracle` *(Diag.)* ALL (`850+`) |
+| :--- | :---: | :---: | :---: | :---: |
+| `P0_Clean_Bias` | `41.8±5.3` (`17.1`) | `46.9±4.7` (`48.9`) | `51.1±4.0` (`55.0`) | `24.2±2.6` (`29.7`) |
+| `P1_Mixed_15` | `39.2±3.8` (`25.5`) | `45.2±3.4` (`59.3`) | `49.7±2.9` (`65.3`) | `20.9±1.2` (`18.4`) |
+| `P2_FakePerf_15` | `38.5±3.8` (`16.8`) | `44.1±3.7` (`56.3`) | `49.0±3.5` (`61.6`) | `21.9±1.8` (`27.1`) |
+| `P3_Spam_20` | `33.1±2.2` (`14.7`) | `39.3±2.9` (`58.1`) | `44.9±2.9` (`62.7`) | `21.0±1.1` (`29.7`) |
+| `P4_WrongBook_15` | `41.2±4.2` (`13.9`) | `48.2±5.5` (`59.8`) | `54.7±5.4` (`63.7`) | `19.4±1.3` (`30.0`) |
+
+---
+
+## Part 3: Out-of-Time ENEM 2020 (`S2_Sev_15pct`, `M = 5` Seeds, Mean ± SD)
+
+| 2020 Area | Bias | `Single_2017` (t-3) ALL / Top-1% | `Bank3Ed {14,15,17}` (t-3,5,6) ALL / Top-1% | `Oracle` *(Diag.)* ALL / Top-1% |
+| :---: | ---: | :---: | :---: | :---: |
+| **MT** | `+191.4` | `21.6±1.7` / `40.9` | `20.2±1.7` / `40.8` | `15.7±0.7` / `11.5` |
+| **CN** | `+125.7` | `38.9±0.9` / `26.4` | `26.5±0.8` / `15.1` | `15.9±0.3` / `17.6` |
+| **CH** | `+138.0` | `28.4±1.7` / `20.9` | `16.9±2.1` / `10.0` | `14.0±2.0` / `9.9` |
+| **LC** | `+95.5` | `24.3±1.1` / `57.7` | `18.1±1.4` / `35.7` | `30.8±2.0` / `11.0` |
+
+![Single-Edition vs Gapped 3-Edition Historical Banks](fig1_sliding_window_2021_and_2020.png)

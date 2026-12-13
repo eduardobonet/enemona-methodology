@@ -11,6 +11,7 @@ Provides:
 
 from __future__ import annotations
 
+import warnings
 from dataclasses import dataclass
 
 import numpy as np
@@ -951,127 +952,317 @@ def score_on_inep_scale(
     return slope * th + intercept, slope * th_se
 
 
+def detect_abandoned_items_from_scores(
+    responses: np.ndarray,
+    scores: np.ndarray,
+    observed_mask: np.ndarray | None = None,
+    *,
+    min_pairs: int = 5,
+    max_pairs_per_item: int = 100,
+    tol_pts: float = 0.05,
+) -> np.ndarray:
+    """Detect zero-weight abandoned items (non-'X' gabarito) directly from official scores.
+
+    For pre-2020 ENEM editions where INEP did not publish `IN_ITEM_ABAN`, an item excluded from
+    EAP scoring produces an exact 0.0-point score difference between any two examinees whose
+    binary response vectors and observed masks are identical on every other item.
+
+    Scanning unique (response, observed_mask) patterns from highest to lowest score avoids
+    false positives from floor-tied genuine items. Returns a boolean `active_mask` of shape
+    `(n_items,)` where `False` flags detected zero-effect abandoned items.
+    """
+    resp = np.asarray(responses, dtype=np.float64)
+    y = np.asarray(scores, dtype=np.float64)
+    if resp.ndim != 2:
+        raise ValueError(f"responses must be 2D, got shape {resp.shape}")
+    if y.ndim != 1 or len(y) != resp.shape[0]:
+        raise ValueError(f"scores length {len(y)} must match responses rows {resp.shape[0]}")
+    n_rows, n_items = resp.shape
+    if n_rows == 0 or n_items == 0:
+        return np.ones(n_items, dtype=bool)
+    if n_items > 64:
+        raise ValueError(
+            f"detect_abandoned_items_from_scores supports up to 64 items, got {n_items}"
+        )
+
+    if observed_mask is None:
+        obs = np.ones_like(resp, dtype=bool)
+    else:
+        obs = np.asarray(observed_mask, dtype=bool)
+        if obs.shape != resp.shape:
+            raise ValueError(f"observed_mask shape {obs.shape} != responses shape {resp.shape}")
+
+    u_bits = np.where(obs, resp >= 0.5, False).astype(np.uint64)
+    m_bits = obs.astype(np.uint64)
+    pow2 = np.uint64(1) << np.arange(n_items, dtype=np.uint64)
+    r_int = (u_bits * pow2[None, :]).sum(axis=1)
+    m_int = (m_bits * pow2[None, :]).sum(axis=1)
+
+    # Deduplicate (r_int, m_int) and sort descending by score so non-floor pairs are checked first
+    keys = np.empty(n_rows, dtype=[("r", np.uint64), ("m", np.uint64)])
+    keys["r"] = r_int
+    keys["m"] = m_int
+    uniq, first_idx = np.unique(keys, return_index=True)
+    u_scores = y[first_idx]
+    order = np.argsort(-u_scores)
+    r_list = uniq["r"][order].tolist()
+    m_list = uniq["m"][order].tolist()
+    s_list = u_scores[order].tolist()
+    lut = dict(zip(zip(r_list, m_list, strict=True), s_list, strict=True))
+
+    active = np.ones(n_items, dtype=bool)
+    for j in range(n_items):
+        bit_j = 1 << j
+        n_found = 0
+        max_abs_diff = 0.0
+        for r_val, m_val, sc_val in zip(r_list, m_list, s_list, strict=True):
+            if (m_val & bit_j) and not (r_val & bit_j):
+                sc_flip = lut.get((r_val | bit_j, m_val))
+                if sc_flip is not None:
+                    diff = abs(sc_flip - sc_val)
+                    if diff > max_abs_diff:
+                        max_abs_diff = diff
+                    n_found += 1
+                    if max_abs_diff >= tol_pts or n_found >= max_pairs_per_item:
+                        break
+        if n_found >= min_pairs and max_abs_diff < tol_pts:
+            active[j] = False
+    return active
+
+
+def _estimate_empirical_prior_weights(
+    th_star: np.ndarray, grid: np.ndarray
+) -> np.ndarray:
+    """Estimate smooth empirical latent density on `grid` via Silverman-bandwidth histogram KDE."""
+    n_s = len(th_star)
+    sd = float(np.std(th_star))
+    bw = max(1.06 * sd * (max(n_s, 1) ** (-0.2)), 0.12)
+    lo = min(float(grid[0]) - 0.5, float(np.min(th_star)) - 0.5)
+    hi = max(float(grid[-1]) + 0.5, float(np.max(th_star)) + 0.5)
+    edges = np.linspace(lo, hi, 181)
+    centers = 0.5 * (edges[:-1] + edges[1:])
+    hist, _ = np.histogram(th_star, bins=edges)
+    hist_w = hist.astype(np.float64) / max(float(hist.sum()), 1.0)
+    kern = np.exp(-0.5 * ((grid[:, None] - centers[None, :]) / bw) ** 2)
+    emp_w = np.maximum(kern @ hist_w, 1e-12)
+    return emp_w / emp_w.sum()
+
+
+def _warm_start_score_inversion(
+    resp: np.ndarray, obs_bool: np.ndarray, th_star: np.ndarray
+) -> np.ndarray:
+    """Compute item-specific (log_a, b, logit_c) warm start from responses and official theta*."""
+    _, n_items = resp.shape
+    a0 = np.full(n_items, 1.5, dtype=np.float64)
+    b0 = np.full(n_items, 0.5, dtype=np.float64)
+    c0 = np.full(n_items, 0.18, dtype=np.float64)
+    for j in range(n_items):
+        ok = obs_bool[:, j]
+        if int(ok.sum()) < 20:
+            continue
+        uj = resp[ok, j]
+        tj = th_star[ok]
+        q15 = float(np.quantile(tj, 0.15))
+        lo_m = tj <= q15
+        cj = float(np.clip(np.mean(uj[lo_m]) if lo_m.any() else 0.18, 0.05, 0.32))
+        pj = float(np.mean(uj))
+        p_adj = float(np.clip((pj - cj) / max(1.0 - cj, 0.10), 0.02, 0.98))
+        sd_u = float(np.std(uj))
+        sd_t = float(np.std(tj))
+        if sd_u > 1e-6 and sd_t > 1e-6:
+            r = float(np.clip(np.corrcoef(uj, tj)[0, 1], 0.05, 0.85))
+        else:
+            r = 0.30
+        aj = float(np.clip(1.7 * (r / np.sqrt(1.0 - r * r)) / max(sd_t, 0.30), 0.30, 4.0))
+        bj = float(
+            np.clip(float(np.mean(tj)) - np.log(p_adj / (1.0 - p_adj)) / max(aj, 0.50), -3.0, 5.0)
+        )
+        a0[j], b0[j], c0[j] = aj, bj, cj
+    return np.concatenate([np.log(a0), b0, np.log(c0 / (1.0 - c0))])
+
+
+def _score_inversion_loss_and_grad(
+    x: np.ndarray,
+    u_pos: np.ndarray,
+    u_neg: np.ndarray,
+    all_obs: bool,
+    th_star: np.ndarray,
+    grid: np.ndarray,
+    log_pw: np.ndarray,
+    log_emp_w: np.ndarray,
+    lam_eff: float,
+    loss_scale: float = 1e4,
+) -> tuple[float, np.ndarray]:
+    """Objective and analytic gradient for hybrid EAP score-inversion + empirical-density NLL."""
+    n_students, n_items = u_pos.shape
+    log_a = x[:n_items]
+    b = x[n_items : 2 * n_items]
+    logit_c = x[2 * n_items :]
+    a = np.exp(log_a)
+    c = expit(logit_c)
+
+    z = a[:, None] * (grid[None, :] - b[:, None])
+    log_c = log_expit(logit_c)[:, None]
+    log_1mc = log_expit(-logit_c)[:, None]
+    log_sig = log_expit(z)
+    log_1msig = log_expit(-z)
+    log_p = np.logaddexp(log_c, log_1mc + log_sig)
+    log_q = log_1mc + log_1msig
+
+    if all_obs:
+        ll = u_pos @ (log_p - log_q) + log_q.sum(axis=0)[None, :]
+    else:
+        ll = u_pos @ log_p + u_neg @ log_q
+    lj = ll + log_pw[None, :]
+    lz = logsumexp(lj, axis=1, keepdims=True)
+    w_post = np.exp(lj - lz)  # (N, Q)
+    th_hat = w_post @ grid  # (N,)
+
+    err = th_hat - th_star
+    loss_mse = 0.5 * loss_scale * float(np.mean(err**2))
+    e = (loss_scale / n_students) * err
+    g_ll = (e[:, None] * w_post) * (grid[None, :] - th_hat[:, None])
+
+    if lam_eff > 0.0:
+        lj_e = ll + log_emp_w[None, :]
+        lz_e = logsumexp(lj_e, axis=1, keepdims=True)
+        w_e = np.exp(lj_e - lz_e)
+        loss_nll = -lam_eff * float(np.mean(lz_e))
+        g_ll = g_ll - (lam_eff / n_students) * w_e
+    else:
+        loss_nll = 0.0
+
+    dl_dlogp = u_pos.T @ g_ll
+    dl_dlogq = u_neg.T @ g_ll
+
+    sig = expit(z)
+    dlogp_dz = np.exp(log_1mc + log_sig + log_1msig - log_p)
+    dl_dz = dl_dlogp * dlogp_dz - dl_dlogq * sig
+
+    g_loga = np.sum(dl_dz * z, axis=1)
+    g_b = np.sum(dl_dz * (-a[:, None]), axis=1)
+    dlogp_dlogitc = c[:, None] * (1.0 - c[:, None]) * np.exp(log_1msig - log_p)
+    g_logitc = np.sum(dl_dlogp * dlogp_dlogitc - dl_dlogq * c[:, None], axis=1)
+    return loss_mse + loss_nll, np.concatenate([g_loga, g_b, g_logitc])
+
+
 def recover_params_from_official_scores(
     area: str,
     responses: np.ndarray,
     scores: np.ndarray,
     observed_mask: np.ndarray | None = None,
     *,
-    lam_nll: float = 0.05,
-    max_iter: int = 400,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    lam_nll: float = 1.5,
+    max_iter: int = 500,
+    return_info: bool = False,
+) -> (
+    tuple[np.ndarray, np.ndarray, np.ndarray, float]
+    | tuple[np.ndarray, np.ndarray, np.ndarray, float, dict[str, object]]
+):
     """Recover INEP-scale 3PL parameters (a_log, b_2009, c) for pre-2020 years with official scores.
 
     Minimizes a hybrid objective combining exact differentiable EAP score-inversion MSE against
-    official NU_NOTA scores (on INEP's 40-node [-4, 4], D=1.0, N(0, 1) engine) plus a light
-    marginal negative log-likelihood term (`lam_nll`) that resolves the (b, c) lower-asymptote
-    trade-off. Validated on ENEM 2020 against official NU_PARAM_A/B/C: recovers a_r=0.974-0.999996,
-    b_r=0.949-0.997, c_mae=0.017-0.024, and Q85-Q15 spread within -0.95% to +5.9% across all 4
-    areas (eliminating the +23% to +38% spread inflation of standalone single-year MML calibration).
+    official NU_NOTA scores (on INEP's 40-node [-4, 4], D=1.0, N(0, 1) engine) plus a
+    J-normalized marginal negative log-likelihood term (`lam_nll / mean_observed_items`) evaluated
+    under an empirical KDE latent density estimated from `scores` (avoiding N(0, 1) NLL bias on
+    non-standard year populations). Warm-started from item point-biserials and lower-tail pass
+    rates to prevent symmetric L-BFGS-B stalling.
 
     Returns:
-        (a_log, b_2009, c, score_rmse_pts)
+        `(a_log, b_2009, c, score_rmse_pts)` by default, or
+        `(a_log, b_2009, c, score_rmse_pts, info)` when `return_info=True`.
     """
     area_u = area.upper()
     if area_u not in INEP_2009_SCALE:
         raise ValueError(f"Unknown ENEM area {area!r}; expected one of {tuple(INEP_2009_SCALE)}")
     if lam_nll < 0.0:
         raise ValueError(f"lam_nll must be >= 0, got {lam_nll}")
+    if max_iter < 1:
+        raise ValueError(f"max_iter must be >= 1, got {max_iter}")
 
-    a2009, b2009 = INEP_2009_SCALE[area_u]
     resp = np.asarray(responses, dtype=np.float64)
     y = np.asarray(scores, dtype=np.float64)
-    th_star = (y - b2009) / a2009
+    if resp.ndim != 2:
+        raise ValueError(f"responses must be 2D, got shape {resp.shape}")
+    if y.ndim != 1:
+        raise ValueError(f"scores must be 1D, got shape {y.shape}")
     n_students, n_items = resp.shape
+    if n_students == 0 or n_items == 0:
+        raise ValueError(f"responses must be non-empty, got shape {resp.shape}")
+    if len(y) != n_students:
+        raise ValueError(f"scores length ({len(y)}) must match responses rows ({n_students})")
+    if not np.all(np.isfinite(y)):
+        raise ValueError("scores must contain only finite values")
+
+    a2009, b2009 = INEP_2009_SCALE[area_u]
+    th_star = (y - b2009) / a2009
 
     if observed_mask is None:
+        if not np.all(np.isfinite(resp)):
+            raise ValueError("responses contain non-finite values with observed_mask=None")
         all_obs = True
+        obs_bool = np.ones_like(resp, dtype=bool)
         u_pos = resp
         u_neg = 1.0 - resp
     else:
         obs_bool = np.asarray(observed_mask, dtype=bool)
+        if obs_bool.shape != resp.shape:
+            raise ValueError(
+                f"observed_mask shape {obs_bool.shape} != responses shape {resp.shape}"
+            )
+        if not np.all(np.isfinite(resp[obs_bool])):
+            raise ValueError("responses contain non-finite values in observed positions")
         all_obs = bool(obs_bool.all())
         u_pos = np.where(obs_bool, resp, 0.0)
         u_neg = np.where(obs_bool, 1.0 - resp, 0.0)
+
+    j_bar = max(float(np.mean(obs_bool.sum(axis=1))), 1.0)
+    lam_eff = lam_nll / j_bar
 
     grid, prior_w = make_normal_quadrature(
         n_quad=INEP_N_QUAD, low=INEP_QUAD_RANGE[0], high=INEP_QUAD_RANGE[1]
     )
     log_pw = np.log(np.maximum(prior_w, 1e-300))
+    emp_w = _estimate_empirical_prior_weights(th_star, grid)
+    log_emp_w = np.log(emp_w)
 
-    x0 = np.concatenate(
-        [
-            np.full(n_items, np.log(1.6)),
-            np.full(n_items, 1.0),
-            np.full(n_items, np.log(0.18 / 0.82)),
-        ]
-    )
+    x0 = _warm_start_score_inversion(resp, obs_bool, th_star)
     bounds = (
         [(float(np.log(0.05)), float(np.log(8.0)))] * n_items
         + [(-4.0, 6.0)] * n_items
         + [(float(np.log(0.0005 / 0.9995)), float(np.log(0.49 / 0.51)))] * n_items
     )
-    loss_scale = 1e4
-
-    def _loss_and_grad(x: np.ndarray) -> tuple[float, np.ndarray]:
-        log_a = x[:n_items]
-        b = x[n_items : 2 * n_items]
-        logit_c = x[2 * n_items :]
-        a = np.exp(log_a)
-        c = expit(logit_c)
-
-        z = a[:, None] * (grid[None, :] - b[:, None])
-        log_c = log_expit(logit_c)[:, None]
-        log_1mc = log_expit(-logit_c)[:, None]
-        log_sig = log_expit(z)
-        log_1msig = log_expit(-z)
-        log_p = np.logaddexp(log_c, log_1mc + log_sig)
-        log_q = log_1mc + log_1msig
-
-        if all_obs:
-            ll = u_pos @ (log_p - log_q) + log_q.sum(axis=0)[None, :]
-        else:
-            ll = u_pos @ log_p + u_neg @ log_q
-        lj = ll + log_pw[None, :]
-        lz = logsumexp(lj, axis=1, keepdims=True)
-        w_post = np.exp(lj - lz)  # (N, Q)
-        th_hat = w_post @ grid  # (N,)
-
-        err = th_hat - th_star
-        loss_mse = 0.5 * loss_scale * float(np.mean(err**2))
-        loss_nll = -lam_nll * float(np.mean(lz)) if lam_nll > 0.0 else 0.0
-        loss = loss_mse + loss_nll
-
-        e = (loss_scale / n_students) * err
-        g_ll = (e[:, None] * w_post) * (grid[None, :] - th_hat[:, None])
-        if lam_nll > 0.0:
-            g_ll = g_ll - (lam_nll / n_students) * w_post
-
-        dl_dlogp = u_pos.T @ g_ll
-        dl_dlogq = u_neg.T @ g_ll
-
-        sig = expit(z)
-        dlogp_dz = np.exp(log_1mc + log_sig + log_1msig - log_p)
-        dl_dz = dl_dlogp * dlogp_dz - dl_dlogq * sig
-
-        g_loga = np.sum(dl_dz * z, axis=1)
-        g_b = np.sum(dl_dz * (-a[:, None]), axis=1)
-        dlogp_dlogitc = c[:, None] * (1.0 - c[:, None]) * np.exp(log_1msig - log_p)
-        g_logitc = np.sum(dl_dlogp * dlogp_dlogitc - dl_dlogq * c[:, None], axis=1)
-        return loss, np.concatenate([g_loga, g_b, g_logitc])
 
     res = minimize(
-        _loss_and_grad,
+        _score_inversion_loss_and_grad,
         x0,
+        args=(u_pos, u_neg, all_obs, th_star, grid, log_pw, log_emp_w, lam_eff, 1e4),
         method="L-BFGS-B",
         jac=True,
         bounds=bounds,
-        options={"maxiter": max_iter, "ftol": 1e-15, "gtol": 1e-10, "maxcor": 30},
+        options={"maxiter": max_iter, "ftol": 1e-10, "gtol": 1e-6, "maxcor": 30},
     )
+    if not res.success:
+        warnings.warn(
+            f"recover_params_from_official_scores({area_u}) did not converge cleanly "
+            f"after {res.nit} iters: {res.message}",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+
     a_hat = np.exp(res.x[:n_items])
     b_hat = res.x[n_items : 2 * n_items]
     c_hat = expit(res.x[2 * n_items :])
 
     pred_y, _ = score_on_inep_scale(area_u, a_hat, b_hat, c_hat, resp, observed_mask)
     rmse_pts = float(np.sqrt(np.mean((pred_y - y) ** 2)))
+    if return_info:
+        info: dict[str, object] = {
+            "converged": bool(res.success),
+            "nit": int(res.nit),
+            "message": str(res.message),
+            "lam_nll": float(lam_nll),
+            "j_bar": float(j_bar),
+        }
+        return a_hat, b_hat, c_hat, rmse_pts, info
     return a_hat, b_hat, c_hat, rmse_pts
