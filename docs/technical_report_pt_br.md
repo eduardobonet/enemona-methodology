@@ -162,7 +162,7 @@ Como todos compartilham os 40 itens comuns, ajustar um **único modelo 3PL conju
 
 ---
 
-## 2. Estado da Arte e Evolução dos Experimentos (Exp 01 → Exp 14)
+## 2. Estado da Arte e Evolução dos Experimentos (Exp 01 → Exp 15)
 
 A literatura brasileira anterior sobre TRI no ENEM — incluindo Bonet (2015, *PFC UFSC*), Castro (2017, *FGV EMAp*), Travitzki (2017), Gonçalves et al. (2020) e Soares et al. (2024) — mostrou que a MML 3PL padrão (`mirt` / `ltm` / BILOG-MG) recupera notas oficiais com **~5–15 pts de MAE em amostras nacionais sem viés**, com erro persistente no Top-1%. Nenhum trabalho anterior abordou a **calibração apenas com respostas sob viés severo (+150–250 pts) combinado com 15%–30% de envenenamento adversarial**, nem auditou a cobertura real de intervalos de confiança de 95% em uma edição futura fora da amostra.
 
@@ -197,6 +197,7 @@ Para avaliar 11 anos de evolução metodológica com rigor no **ENEM 2021** (`M 
 | **12** | **2021 (4 áreas)** | **Comparação de 11 anos** (`M = 10`): Bonet (2015) vs. Baselines Intermediários Ancorados vs. Enemona 2026 (`Priori 2020` e `Banco 3 Ed.`) | Na Noite da Prova, o `M2` reduz o MAE em `5,2×–7,8×` (`Priori 2020`) e `4,5×–11,0×` (`Banco 3 Ed.`) sobre Bonet (2015), e `1,2×–2,9×` sobre `M0 + Âncora Linear 2020`, expondo com transparência os trade-offs em Top-1% SRS em `MT`/`CH`. |
 | **13** | **2020 e 2021** | **Auditoria de monotonicidade por dominância** em `4,77M` provas reais do ENEM | Verificação exaustiva de pares $k = 1$ confirmando monotonicidade estrita das notas no motor EAP 3PL do INEP e na camada de escore do `M2`. |
 | **14** | **2021 (`MT`, `LC`)** | **Sensibilidade às premissas de seleção e contaminação** (`M = 3`, `24` cenários: `0×`, `0,5×`, `1×`, `2×–4×`, `−1×` e quebras estruturais) | O `M2` é praticamente invariante a escalas `0,5× → 2×+` em NSE, taxa de veneno (até `45%`) e recorte superior, e vai ainda melhor em filtros de escola privada/pública — mas degrada sob **seleção invertida de notas baixas (`MT b_r = 0,159`)**, **truncamento só no meio (`MT b_r = 0,600`)** e no **pico não monotônico de assimetria em `P50`** (`MT` Cego `68,6`), além de cobrar um pequeno "prêmio de seguro" em SRS limpo quando nenhuma premissa ocorre. |
+| **15** | **2021 (4 áreas)** | **Ablação leave-one-out com validação cruzada 5-fold** das 5 técnicas de robustez em `0×`, `0,5×`, `1×`, `2×` (`80` execuções) | `MixEM` (`+6,3/+20,9` Oráculo em `0,5×/1×`) e `Unwarp` (`+5,6` até em `0×`, `+9,1/+8,7` em `0,5×/1×`) fazem >90% do trabalho; `c-Prior` soma `+1,2–4,5` (forte em `LC`); `Dedup` é seguro de custo zero contra clones virais (`~0,0` sem clones); **`Split-lz` soma `~0,0` em `0×–1×` e piora em `2×` (`−0,9` Oráculo)** com `MixEM` ativo. |
 
 ---
 
@@ -392,6 +393,31 @@ Nosso benchmark da Noite da Prova codifica premissas explícitas no simulador (`
 1. **Erros de magnitude (`0,5× → 2×+`) são inofensivos; violações de *forma/direção* é que importam**: o `M2` quase não oscila quando NSE, taxa de veneno (até `45%`) ou concentração na cauda superior são metade ou o dobro do assumido, e performa ainda melhor sob adoção viral restrita a escolas privadas ou públicas.
 2. **Atenção ao pico não monotônico de assimetria em `P50`**: um corte íngreme exatamente na mediana nacional (`P50`, `+78 pts` MT / `+58 pts` LC) piora o erro (`MT` Cego `68,6`, Oráculo `34,8`) mais do que tanto uma amostra sem corte (`P0`) quanto uma cauda superior mais extrema (`P95/P98`), pois o truncamento meio-normal maximiza a assimetria não gaussiana da amostra.
 3. **Pontos reais de quebra estrutural**: **seleção invertida de notas baixas (`−1×`)** destrói a ordenação de dificuldade em `MT` (`b_r = 0,159`, pois alunos de nota baixa chutam perto de `c ≈ 0,20` nas questões difíceis onde a informação de Fisher desaparece); **truncamento apenas no meio** esvazia ambas as caudas (`MT b_r = 0,600`); e **amostragem bimodal em U** expõe a hipótese unilateral de truncamento à esquerda do desempeno por partes (`M2 Linear Oráculo = 18,7` vs. `M2 Desempeno Oráculo = 37,6`). Em produção, monitorar o histograma de acertos brutos (assimetria e bimodalidade) permite detectar automaticamente quando reduzir ou desligar o desempeno unilateral.
+
+### 5.7 Impacto Individual de Cada Técnica de Robustez via Validação Cruzada 5-Fold (`0×`, `0,5×`, `1×`, `2×` — Experimento 15)
+
+Para quantificar o que **cada componente isolado do `M2`** entrega — e identificar se algum componente é redundante ou prejudicial quando as premissas não existem (`0×`), valem metade (`0,5×`), valem o baseline (`1×`) ou valem o dobro (`2×`) — o [Experimento 15](../experiments/15_robustness_cv_ablation/results.md) particiona os estudantes do **ENEM 2021** nas 4 áreas (`MT`, `CN`, `CH`, `LC`) em **`K = 5` folds completamente disjuntos** (`20.000` estudantes de validação por fold; calibração `N = 10.000` extraída estritamente dos outros 4 folds; `80` execuções pareadas). Em cada fold, calculamos o impacto marginal *leave-one-out* pareado $\Delta\text{MAE}(X) = \text{MAE}(\text{M2 sem } X) - \text{MAE}(\text{M2 Completo})$ (positivo `+` = técnica **ajuda**; negativo `−` = **taxa de robustez**):
+
+| Escala | Aval. | `M0 Base` MAE Méd. | `M2 Full` MAE Méd. | `Δ Dedup` | `Δ c-Prior` | `Δ MixEM` | `Δ Split-lz` | `Δ Unwarp` | Ganho Méd. (`M0→M2`) |
+| :---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **0×** *(Nenhuma)* | Oráculo | `17,7` | `12,2` | `+0,0` | `+1,2` | `-0,1` | `-0,0` | **`+5,6`** | **`+5,5`** |
+| **0,5×** *(Metade)* | Oráculo | `27,7` | `13,1` | `-0,0` | `+2,6` | **`+6,3`** | `+0,0` | **`+9,1`** | **`+14,6`** |
+| **1×** *(Base)* | Oráculo | `30,0` | `15,6` | `-0,2` | **`+4,5`** | **`+20,9`** | `-0,0` | **`+8,7`** | **`+14,3`** |
+| **2×** *(Dobro)* | Oráculo | `41,3` | `29,3` | `-0,1` | `+0,5` | **`+6,1`** | `-0,9` | **`+5,4`** | **`+11,9`** |
+| **0×** *(Nenhuma)* | Cego 3 Ed. | `30,7` | `13,7` | `-0,0` | `+0,4` | `+1,0` | `+0,2` | **`+17,3`** | **`+17,0`** |
+| **0,5×** *(Metade)* | Cego 3 Ed. | `45,3` | `19,0` | `-0,2` | `+2,3` | `+1,9` | `+0,5` | **`+17,8`** | **`+26,4`** |
+| **1×** *(Base)* | Cego 3 Ed. | `34,5` | `21,1` | `-0,4` | **`+6,6`** | **`+11,6`** | `+1,0` | **`+17,5`** | **`+13,4`** |
+| **2×** *(Dobro)* | Cego 3 Ed. | `31,3` | `27,2` | `+0,1` | `+1,8` | **`+5,1`** | `-0,2` | **`+15,5`** | **`+4,1`** |
+
+![Impacto Marginal Leave-One-Out em Validação Cruzada 5-Fold](../experiments/15_robustness_cv_ablation/fig1_cv_marginal_impact.png)
+
+![MAE ALL Fora da Amostra em 5-Fold CV nas Escalas de Premissas](../experiments/15_robustness_cv_ablation/fig2_cv_total_mae_across_scales.png)
+
+**Veredito por Técnica (5-Fold CV)**:
+- **`MixEM` (EM de Mistura de Contaminação)** e **`Unwarp` (Desempeno $C^\infty$ por Partes)** fazem mais de **90%** do trabalho: `MixEM` praticamente não tem custo em `0×` (`-0,1` Oráculo) e economiza **`+6,3 pts` em `0,5×`** e **`+20,9 pts` em `1×`** (`5/5` folds em todas as áreas; em Cego `1×`, ganha `+28,6 / +30,9 / +9,4` em `CN/CH/LC`, enquanto `−22,7` em `MT` Cego decorre do cancelamento acidental entre spam e dispersão histórica). `Unwarp` ajuda **mesmo em `0×`** (`+5,6` Oráculo / `+17,3` Cego, `5/5` folds nas 4 áreas), pois o desempeno de 4 quantis captura melhor a assimetria real dos bancos do ENEM que o alinhamento linear de 2 pontos, chegando a `+31,9` a `+35,7` Oráculo em `MT 0,5×–1×`.
+- **`c-Prior` (`Beta(40*c_m)`)** é o terceiro pilar de baixo risco: `+1,2` Oráculo em `0×`, subindo para `+2,6` (`0,5×`) e `+4,5` (`1×`), puxado especialmente por `LC` (`+4,0` a `+11,6`, `5/5` folds em todas as escalas) e `MT 1×` (`+9,7` Oráculo / `+22,8` Cego).
+- **`Dedup` (Deduplicação Exata + Vizinhança de Hamming)** tem impacto marginal **`~0,0 pt`** sob veneno misto padrão (pois `MixEM` já absorve falsos perfeitos) e **custo zero em `0×`**, confirmando seu papel como seguro gratuito específico contra **ataques de clones virais de cursinho** (`P8`/`A2`, Seção 5.2).
+- **`Split-lz` (Refit Drasgow $l_z < -2,2$ por Metades)** é o **componente marginal mais fraco** quando `MixEM` já está ativo: `~0,0 pt` de ganho Oráculo em `0×–1×`, e **piora consistentemente em `2×` (`-0,9 pt` Oráculo; `0/5` folds beneficiados em `MT -1,4` e `CN -1,3`)** por podar estudantes legítimos na cauda sob viés extremo. Endurecer o corte (ex.: `-2,8`) ou condicioná-lo a baixa contaminação é uma simplificação clara para futuras versões.
 
 ---
 

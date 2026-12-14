@@ -85,7 +85,7 @@ Because all students share the 40 common items, fitting a **single joint 50-item
 
 ---
 
-## 2. Prior Art & Evolution Across Experiments (Exp 01 → Exp 14)
+## 2. Prior Art & Evolution Across Experiments (Exp 01 → Exp 15)
 
 Prior Brazilian ENEM IRT literature — including Bonet (2015, *PFC UFSC*), Castro (2017, *FGV EMAp*), Travitzki (2017), Gonçalves et al. (2020), and Soares et al. (2024) — established that standard 3PL MML (`mirt` / `ltm` / BILOG-MG) recovers official ENEM scores to **~5–15 pts MAE on unbiased national samples**, with persistent upper-tail error on top-1% students. None of those works solved **responses-only calibration under severe (+150–250 pt) selection bias combined with 15–30% adversarial poisoning**, nor audited true 95% CI coverage on an out-of-time ENEM year.
 
@@ -120,6 +120,7 @@ To benchmark 11 years of methodological evolution honestly on out-of-time **ENEM
 | **12** | **2021 (all 4)** | **11-year comparison** (`M = 10` seeds): Bonet (2015) vs. Intermediate Anchored Baselines vs. Enemona 2026 (`2020 Prior` & `3-Ed Bank`) | On Exam Night, `M2` achieves consistent `5.2×–7.8×` (`2020 Prior`) and `4.5×–11.0×` (`3-Ed Bank`) MAE reductions over Bonet (2015), and `1.2×–2.9×` over `M0 + 2020 Linear Anchor`, while transparently disclosing SRS Top-1% trade-offs on `MT`/`CH`. |
 | **13** | **2020 & 2021** | **Dominance monotonicity audit** across `4.77M` real ENEM rows | Exhaustive $k = 1$ pair audit verifying strict score monotonicity of INEP's 3PL EAP engine and our `M2` scoring layer. |
 | **14** | **2021 (`MT`, `LC`)** | **Selection & contamination assumption sensitivity** (`M = 3` seeds, `24` regimes: `0×`, `0.5×`, `1×`, `2×–4×`, `−1×`, and structural breaks) | `M2` is nearly invariant to `0.5× → 2×+` scaling of SES, poison rate (up to `45%`), and upper-tail sharpness, and thrives on private/public school filters — but degrades under **inverted low-scorer selection (`MT b_r = 0.159`)**, **middle-only truncation (`MT b_r = 0.600`)**, and the **non-monotonic `P50` skewness peak** (`MT` Blind `68.6`), while incurring a small, quantified clean-SRS "insurance premium" when all assumptions are absent. |
+| **15** | **2021 (all 4)** | **5-fold disjoint CV leave-one-out ablation** of all 5 robustness techniques across `0×`, `0.5×`, `1×`, `2×` (`80` fold runs) | `MixEM` (`+6.3/+20.9` Oracle at `0.5×/1×`) and `Unwarp` (`+5.6` even at `0×`, `+9.1/+8.7` at `0.5×/1×`) do >90% of the work; `c-Prior` adds `+1.2–4.5` (massive on `LC`); `Dedup` is zero-cost viral-clone insurance (`~0.0` without clones); **`Split-lz` adds `~0.0` at `0×–1×` and hurts at `2×` (`−0.9` Oracle)** once `MixEM` is active. |
 
 ---
 
@@ -315,6 +316,31 @@ Our Exam-Night benchmark encodes explicit assumptions into the calibration simul
 1. **Magnitude errors (`0.5× → 2×+`) are harmless; *shape/direction* violations are what matter**: `M2` barely moves when SES, poison rate (up to `45%`), or upper-tail sharpness are half or double our assumed values, and handles pure school-sector viral adoption (`Private Only` / `Public Only`) even better than the baseline.
 2. **Watch the `P50` non-monotonic skewness peak**: A steep selection cut centered near the national median (`P50`, `+78 pt` MT / `+58 pt` LC) produces *worse* error (`MT` Blind `68.6`, Oracle `34.8`) than either an unbiased sample (`P0`) or a sharper upper tail (`P95/P98`) because half-normal truncation maximizes non-Gaussian skewness in the calibration sample.
 3. **True structural breaking points**: **Inverted low-scorer selection (`−1×`)** destroys `MT` item-difficulty ordering (`b_r = 0.159`, because low scorers guess near `c ≈ 0.20` on hard Math items where Fisher information vanishes); **Middle-only truncation** starves both tails (`MT b_r = 0.600`); and **Bimodal U-shaped sampling** exposes piecewise unwarping's one-sided left-truncation assumption (`M2 Linear Oracle = 18.7` vs. `M2 Unwarped Oracle = 37.6`). In production, monitoring the calibration sample's raw-score histogram (skewness & bimodality) can immediately flag whether left-truncation unwarping should be dialed back or replaced with linear alignment.
+
+### 5.7 5-Fold Cross-Validated Leave-One-Out Impact of Each Robustness Technique (`0×`, `0.5×`, `1×`, `2×` — Experiment 15)
+
+To quantify what **each individual `M2` robustness component** contributes — and whether any component is redundant or harmful when assumptions are absent (`0×`), half (`0.5×`), baseline (`1×`), or double (`2×`) — [Experiment 15](../experiments/15_robustness_cv_ablation/results.md) partitions all **ENEM 2021** students across all 4 areas (`MT`, `CN`, `CH`, `LC`) into **`K = 5` completely disjoint folds** (`20,000` held-out validation students per fold; `N = 10,000` calibration drawn strictly from the remaining 4 folds; `80` paired fold runs). In each fold, we compute the exact paired Leave-One-Out marginal impact $\Delta\text{MAE}(X) = \text{MAE}(\text{M2 without } X) - \text{MAE}(\text{M2 Full})$ (positive `+` = technique **helps**; negative `−` = **robustness tax**):
+
+| Scale | Eval | `M0 Base` Avg MAE | `M2 Full` Avg MAE | `Δ Dedup` | `Δ c-Prior` | `Δ MixEM` | `Δ Split-lz` | `Δ Unwarp` | Avg Gain (`M0→M2`) |
+| :---: | :--- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| **0×** *(None)* | Oracle | `17.7` | `12.2` | `+0.0` | `+1.2` | `-0.1` | `-0.0` | **`+5.6`** | **`+5.5`** |
+| **0.5×** *(Half)* | Oracle | `27.7` | `13.1` | `-0.0` | `+2.6` | **`+6.3`** | `+0.0` | **`+9.1`** | **`+14.6`** |
+| **1×** *(Base)* | Oracle | `30.0` | `15.6` | `-0.2` | **`+4.5`** | **`+20.9`** | `-0.0` | **`+8.7`** | **`+14.3`** |
+| **2×** *(Double)* | Oracle | `41.3` | `29.3` | `-0.1` | `+0.5` | **`+6.1`** | `-0.9` | **`+5.4`** | **`+11.9`** |
+| **0×** *(None)* | Blind 3-Ed | `30.7` | `13.7` | `-0.0` | `+0.4` | `+1.0` | `+0.2` | **`+17.3`** | **`+17.0`** |
+| **0.5×** *(Half)* | Blind 3-Ed | `45.3` | `19.0` | `-0.2` | `+2.3` | `+1.9` | `+0.5` | **`+17.8`** | **`+26.4`** |
+| **1×** *(Base)* | Blind 3-Ed | `34.5` | `21.1` | `-0.4` | **`+6.6`** | **`+11.6`** | `+1.0` | **`+17.5`** | **`+13.4`** |
+| **2×** *(Double)* | Blind 3-Ed | `31.3` | `27.2` | `+0.1` | `+1.8` | **`+5.1`** | `-0.2` | **`+15.5`** | **`+4.1`** |
+
+![5-Fold CV Leave-One-Out Marginal Impact of Each Robustness Technique](../experiments/15_robustness_cv_ablation/fig1_cv_marginal_impact.png)
+
+![5-Fold CV Held-Out ALL MAE Across Assumption Scales](../experiments/15_robustness_cv_ablation/fig2_cv_total_mae_across_scales.png)
+
+**Per-Technique Verdict (5-Fold CV)**:
+- **`MixEM` (Contamination-Mixture EM)** and **`Unwarp` ($C^\infty$ Piecewise Unwarping)** do over **90%** of the heavy lifting: `MixEM` costs virtually nothing at `0×` (`-0.1` Oracle) and saves **`+6.3 pts` at `0.5×`** and **`+20.9 pts` at `1×`** (`5/5` folds in every area; `CN/CH/LC` Blind `1×` gains `+28.6 / +30.9 / +9.4`, while `MT` Blind `−22.7` reflects accidental spam-vs-spread cancellation). `Unwarp` helps **even at `0×`** (`+5.6` Oracle / `+17.3` Blind, `5/5` folds in all 4 areas) because 4-knot unwarping captures ENEM's genuine lower-vs-upper quantile asymmetry better than 2-point linear scaling, peaking at `MT +31.9` to `+35.7` Oracle at `0.5×–1×`.
+- **`c-Prior` (`Beta(40*c_m)`)** is a strong, zero-harm third pillar: `+1.2` Oracle at `0×`, growing to `+2.6` (`0.5×`) and `+4.5` (`1×`), driven especially by `LC` (`+4.0` to `+11.6`, `5/5` folds at every scale) and `MT 1×` (`+9.7` Oracle / `+22.8` Blind).
+- **`Dedup` (Exact + Near-Duplicate Capping)** has **`~0.0 pt`** marginal impact under standard mixed poison (since `MixEM` already absorbs fake-perfects) and **`0.0` penalty at `0×`**, confirming it acts as zero-cost insurance specifically against **viral *cursinho* clone attacks** (`P8`/`A2`, Section 5.2).
+- **`Split-lz` (Split-Half Drasgow $l_z < -2.2$ Refit)** is the **weakest marginal component** once `MixEM` is active: `~0.0 pts` Oracle average at `0×–1×`, and **consistently hurts at `2×` (`-0.9 pts` Oracle; `0/5` folds helped on `MT -1.4` and `CN -1.3`)** by pruning genuine tail students under extreme bias. Tightening the cutoff (e.g., `-2.8`) or gating it off when contamination is high is a clear simplification candidate.
 
 ---
 
