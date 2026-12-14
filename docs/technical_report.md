@@ -35,7 +35,7 @@ Every November, millions of Brazilian students take the **ENEM** (*Exame Naciona
 - **What Remains Fundamentally Unsolvable Without External Anchors (Honest Limits)**:
   1. **Irreducible Cross-Year Exam-Assembly Drift**: Between 2020 and 2021, INEP's official item-difficulty median shifted by **`+37.8 pts` in `CN`**, **`-30.9 pts` in `LC`**, **`-15.9 pts` in `CH`**, and **`-11.4 pts` in `MT`** — and `MT`'s spread ($Q_{85} - Q_{15}$) shrank by **`-34.7%`**. Without current-year anchor items, this shift passes directly into blind scores (`36–46 pt` Blind ALL MAE on 2021 `MT`; `49.3 pt` Blind Top-1% MAE on 2021 `CN`).
   2. **Sampling Variance Is NOT Total Uncertainty**: With-replacement resampling ($M = 20, t_{19} = 2.093$, deterministic seeds) shows sampling-only 95% CIs cover true official `NU_NOTA` only **`13.8%–40.9%`** of the time (Blind) and **`32.9%–67.5%`** (Oracle) — and item-difficulty `NU_PARAM_B` only **`25.0%–62.4%`** (Blind) — because systematic bias and cross-year drift dominate once $N \ge 2\text{k}$. Adding a cross-year drift budget ($\sigma_{\text{drift}} = 25$ pts / $0.20$ logits) raises Blind **score** coverage to **`68.9%–91.3%`** and Blind **`b`** coverage to **`75.9%–89.1%`** (still below nominal 95% in an outlier spread-contraction year).
-  3. **Genuine Limitations & Unsolved Attacks**: Statistical filtering alone cannot defend **partial-form abandoners (`A3`, Oracle ALL `80.2`)**, **real *Amarela*→*Azul* cross-booklet permutations (`A4`, Oracle ALL `74.0`)**, **varied `35–41/44` trolls (`A1`, `b_r = 0.785`)**, **bimodal U-shaped sampling (`P6`)**, or **2 wrong provisional keys (`A5`, `b_r = 0.664`)**; incurs a `+1 to +10 pt` cost on clean/moderate `CH` and `CN` data; underpredicts `MT 850+` by `-26 to -37 pts` even under Oracle alignment; and sacrifices genuine `44/44` sheets (`0%` dedup survival under 15% fake-perfect floods). Production deployment **must pair `M2` with lightweight UI/product controls**.
+  3. **Genuine Limitations, Unsolved Attacks & Assumption Sensitivity**: Statistical filtering alone cannot defend **partial-form abandoners (`A3`, Oracle ALL `80.2`)**, **real *Amarela*→*Azul* cross-booklet permutations (`A4`, Oracle ALL `74.0`)**, **varied `35–41/44` trolls (`A1`, `b_r = 0.785`)**, **inverted low-scorer selection (`−1×`, `MT b_r = 0.159`)**, **middle-only / bimodal U-shaped sampling (`P6`, Exp 14)**, or **2 wrong provisional keys (`A5`, `b_r = 0.664`)**; incurs an explicit **"no-assumptions insurance premium"** when neither selection bias nor poisoning is present (`+0.6 to +3.0 pts` Oracle ALL vs. `M0_uw`, up to `+8–10 pts` Blind ALL on clean `CH`, and `+15 pts` on clean `MT` `850+` from piecewise unwarping); underpredicts `MT 850+` by `-26 to -37 pts` even under Oracle alignment; and sacrifices genuine `44/44` sheets (`0%` dedup survival under 15% fake-perfect floods). Production deployment **must pair `M2` with lightweight UI/product controls**.
 
 ---
 
@@ -85,7 +85,7 @@ Because all students share the 40 common items, fitting a **single joint 50-item
 
 ---
 
-## 2. Prior Art & Evolution Across Experiments (Exp 01 → Exp 12)
+## 2. Prior Art & Evolution Across Experiments (Exp 01 → Exp 14)
 
 Prior Brazilian ENEM IRT literature — including Bonet (2015, *PFC UFSC*), Castro (2017, *FGV EMAp*), Travitzki (2017), Gonçalves et al. (2020), and Soares et al. (2024) — established that standard 3PL MML (`mirt` / `ltm` / BILOG-MG) recovers official ENEM scores to **~5–15 pts MAE on unbiased national samples**, with persistent upper-tail error on top-1% students. None of those works solved **responses-only calibration under severe (+150–250 pt) selection bias combined with 15–30% adversarial poisoning**, nor audited true 95% CI coverage on an out-of-time ENEM year.
 
@@ -99,6 +99,8 @@ To benchmark 11 years of methodological evolution honestly on out-of-time **ENEM
 - **Clean Unbiased SRS (`M = 10` Mean ± SD — Honest Trade-Offs)**: Simply updating Bonet 2015 with 2020 national mean/SD already removes most 2012→2021 mean drift (`MT: 31.9 → 18.9`, `CH: 23.3 → 14.5`). Single-year `M2 (2020 Prior)` can *lose* to Bonet 2015 on SRS ALL MAE when 2020 was an assembly outlier (`CN: 12.9 vs 11.5`, `LC: 17.0 vs 13.6`), whereas `M2 (3-Ed Bank)` improves SRS ALL MAE across all 4 areas (`MT: 25.1`, `CN: 10.5`, `CH: 12.1`, `LC: 6.6`) while incurring honest SRS Top-1% regressions on `MT` (`58.2` vs `47.0`, due to importing harder 2015/2017 `MT` regimes) and a slight Top-1% cost on `CH` (`17.0` vs `16.1`, or `26.4` under `2020 Prior`).
 
 ![Bonet 2015 vs. Enemona 2026 M2 Blind on ENEM 2021](../experiments/12_2015_vs_2026_comparison/fig_2015_vs_2026_comparison.png)
+
+*(Full 4-area SRS vs. Exam-Night signed-error curves, including upper-tail convergence on `2021 LC` SRS vs. near-zero Exam-Night stability, are detailed in [Experiment 12 Section 3](../experiments/12_2015_vs_2026_comparison/results.md) and [`fig_signed_error_srs_vs_biased.png`](../experiments/12_2015_vs_2026_comparison/fig_signed_error_srs_vs_biased.png).)*
 
 ### Experimental Progression (How Each Experiment Built the Final Pipeline)
 
@@ -116,6 +118,8 @@ To benchmark 11 years of methodological evolution honestly on out-of-time **ENEM
 | **10** | **2021 (all 4)** | **Hardened validation**: fixed code bugs, exact 2020 prior, fair 4-way ablations, 5 adaptive attacks, deterministic with-replacement 95% coverage audit | Complete, leak-free out-of-time verification reported in Sections 4–6 below. |
 | **11** | **2020 & 2021 (all 4)** | **Gapped 3-edition historical banks** (`M = 5` seeds; pre-2020 abandoned-item detection + warm-started score-inversion with empirical-density NLL) | `detect_abandoned_items_from_scores` matches `8/8` official 2020–2021 `IN_ITEM_ABAN` and removes `8` pre-2020 non-`'X'` abandoned items. Hardened recovery hits `0.032–0.037 pt` held-out RMSE on 2020 (`a_r ≥ 0.99998`, `b_r = 0.934–0.997`, `c_r = 0.861–0.938`). Gapped 3-edition bank sweeps **4/4 areas on 2020** (`28.3 → 20.4` avg MAE) and cuts `2021 CN/CH/LC` outlier error (`LC S2`: `17.1 → 9.6`; `CN` Top-1%: `47.7 → 24.9 / 18.1`), while exposing `MT`'s multi-year downward difficulty drift. |
 | **12** | **2021 (all 4)** | **11-year comparison** (`M = 10` seeds): Bonet (2015) vs. Intermediate Anchored Baselines vs. Enemona 2026 (`2020 Prior` & `3-Ed Bank`) | On Exam Night, `M2` achieves consistent `5.2×–7.8×` (`2020 Prior`) and `4.5×–11.0×` (`3-Ed Bank`) MAE reductions over Bonet (2015), and `1.2×–2.9×` over `M0 + 2020 Linear Anchor`, while transparently disclosing SRS Top-1% trade-offs on `MT`/`CH`. |
+| **13** | **2020 & 2021** | **Dominance monotonicity audit** across `4.77M` real ENEM rows | Exhaustive $k = 1$ pair audit verifying strict score monotonicity of INEP's 3PL EAP engine and our `M2` scoring layer. |
+| **14** | **2021 (`MT`, `LC`)** | **Selection & contamination assumption sensitivity** (`M = 3` seeds, `24` regimes: `0×`, `0.5×`, `1×`, `2×–4×`, `−1×`, and structural breaks) | `M2` is nearly invariant to `0.5× → 2×+` scaling of SES, poison rate (up to `45%`), and upper-tail sharpness, and thrives on private/public school filters — but degrades under **inverted low-scorer selection (`MT b_r = 0.159`)**, **middle-only truncation (`MT b_r = 0.600`)**, and the **non-monotonic `P50` skewness peak** (`MT` Blind `68.6`), while incurring a small, quantified clean-SRS "insurance premium" when all assumptions are absent. |
 
 ---
 
@@ -270,6 +274,47 @@ For pre-2020 editions lacking official `NU_PARAM_A/B/C` (`2014`, `2015`, `2017`)
 **Honest Takeaways & Trade-Offs**:
 - **Strong gain on stationary areas (`CN`, `CH`, `LC`) and clean 4/4 sweep on `2020`**: On `2020 S2`, `3-Ed Bank {14,15,17}` beats `Single 2017` on **all 4 areas** (avg ALL MAE `28.3 → 20.4 pts`; Top-1% `36.5 → 25.4 pts`). On `2021`, `3-Ed Bank {15,17,20}` neutralizes single-year `2020` outliers — slashing `CN` Top-1% **`47.7 → 24.9`** (`18.1` with zero 2020 data), `LC` `S2` ALL **`17.1 → 9.6`**, and `CH` `S0/S1` Blind ALL **`21.1/24.4 → 12.2/12.7`** (full `S0/S1` tables in [Exp 11 results](../experiments/11_sliding_window_prior/results.md)). *(Note: on `2020 LC S2`, `Oracle` ALL is `30.8` vs. Blind `18.1` — exposing intrinsic piecewise-unwarping shape bias when target quantiles have a wide lower-to-upper asymmetry.)*
 - **Secular drift regression in `2021 MT` (ALL & Top-1% / `850+`)**: The 5-edition trajectory shows INEP steadily made `MT` easier and narrower (`Q50`: `2015 +2.31 → 2017 +2.20 → 2020 +1.87 → 2021 +1.78`; spread `2.56 → 1.17`). Pulling 4–7-year-old `2014–2017` `MT` editions into `2021` therefore **hurts `MT`** — raising `S2` ALL `36.0 → 42.5 / 47.6`, `S2` Top-1% **`19.0 → 59.4 / 65.7`**, `S0_SRS` Top-1% `15.7 → 59.2 / 64.5`, and `850+` MAE across `P0–P4` from **`13.9–25.5` to `48.9–65.3`** (partly because `Single 2020` benefits from accidental spread-cancellation on `2021 MT`, and partly because 2014–2017 represent an obsolete harder `MT` regime). In live production on `2022+` editions with consecutive official banks cached (`t-2, t-3, t-4`), a **recent consecutive or recency-weighted window** is needed to smooth outliers without importing stale multi-year trends.
+
+### 5.6 Sensitivity to Selection & Contamination Assumptions (Wrong Assumptions vs. Zero Assumptions — Experiment 14)
+
+Our Exam-Night benchmark encodes explicit assumptions into the calibration simulator (`γ_θ = 3.5`, `center_pct = 90`, `γ_ses = 0.6`, `poison_rate = 15%`, mix `40/35/25`) and into `M2`'s architecture (left-truncation piecewise unwarping, contamination-mixture EM, dedup, and $l_z$ trimming). [Experiment 14](../experiments/14_selection_assumption_sensitivity/results.md) audits what happens on out-of-time **ENEM 2021 `MT` and `LC`** (`M = 3` seeds, `N = 10,000` calibration, `20,000` held-out test) when those assumptions are **absent (`0×`)**, **half (`0.5×`)**, **double/extreme (`2×–4×`)**, **inverted (`−1×`)**, or **structurally violated**, comparing `M0 Linear (Blind 3-Ed)`, `M2 Full (Blind 3-Ed)`, `M2 Full (Oracle Unwarp)`, and `M2 Linear (Oracle, no unwarp)`.
+
+#### A. When Assumptions Are Not Present at All (`0×` Individually and All-Absent Clean SRS)
+
+| Zero-Assumption Regime (`2021`, `N = 10k`) | What Is Absent | `MT` (`M0` / `M2 Blind 3-Ed` / `M2 Oracle`) | `LC` (`M0` / `M2 Blind 3-Ed` / `M2 Oracle`) | Practical Interpretation |
+| :--- | :--- | :---: | :---: | :--- |
+| **No Score Selection (`γ_θ = 0`)** *(Exp 14)* | Selection bias (`0×`), 15% poison stays | `111.0` / **`27.9`** / `21.5` (`b_r=0.961`) | `36.3` / **`6.2`** / `6.7` (`b_r=0.972`) | `M2` **improves sharply** over `1×` baseline (`41.6` / `9.1`) while still blocking 15% poison (`M0` collapses). |
+| **No SES Boost (`γ_ses = 0`)** *(Exp 14)* | Demographic skew (`0×`) | `50.7` / `43.3` / `23.4` (`b_r=0.894`) | `12.7` / `9.0` / `11.2` (`b_r=0.895`) | Virtually identical to `1×` (`41.6` / `9.1`); SES assumption has negligible effect. |
+| **No Poison (`poison = 0%`)** *(Exp 14)* | All fake/spam rows (`0×`), bias stays | `123.3` / **`45.5`** / `24.1` (`b_r=0.890`) | `33.8` / **`9.8`** / `13.2` (`b_r=0.915`) | Small `+0.7 to +3.9 pt` shift vs. `15%` poison (and slightly higher clean-biased `10k` jitter, Section 6); `M0` collapses without spam cancellation. |
+| **ALL Assumptions Absent (`S0_SRS`)** *(Exp 10 & 12)* | **Zero bias, zero SES, zero poison** (`0×` everywhere) | Exp 12 `M=10`: `25.1` Blind 3-Ed (Top-1% `58.2`) vs. `Bonet+Pop20` `18.9` (`37.1`) | Exp 12 `M=10`: `6.6` Blind 3-Ed (Top-1% `10.9`) vs. `Bonet+Pop20` `17.6` (`6.2`) | **Modest "robustness insurance premium":** vs. `M0_uw` (Exp 10), `M2` pays `+0.6–3.0 pts` Oracle ALL across all 4 areas (`+8.0 pts` Blind ALL on clean `CH` from $l_z$/`pi_noise` trimming) and `+15 pts` on clean `MT 850+` from piecewise unwarping — in exchange for preventing `100–191 pt` exam-night failures. |
+
+#### B. When Assumptions Are Wrong (`0.5×`, `2×+`, `−1×` Inverted, or Structurally Violated)
+
+| Regime (2021, `M = 3`, `N = 10k`) | `MT` Gen. Bias | `MT`: `M0` / `M2 3-Ed` / `M2 Ora` / `M2 LinOra` (`b_r`) | `LC`: `M0` / `M2 3-Ed` / `M2 Ora` / `M2 LinOra` (`b_r`) | Verdict |
+| :--- | ---: | :---: | :---: | :--- |
+| **Baseline `1×`** (`γ_θ=3.5, P90, γ_ses=0.6, 15%`) | `+183.2` | `50.9` / `41.6` / `23.3` / `58.1` (`0.902`) | `12.7` / `9.1` / `11.2` / `10.8` (`0.898`) | Reference |
+| **Half Slope `0.5×`** (`γ_θ=1.75`) | `+137.6` | `97.1` / `38.1` / **`19.2`** / `52.9` (`0.923`) | `16.7` / **`7.5`** / `8.8` / `10.6` (`0.938`) | **Safe (better)** |
+| **Double Slope `2×`** (`γ_θ=7.0`) | `+202.0` | `21.2` / `42.6` / `22.0` / `66.5` (`0.903`) | `24.8` / `14.4` / `15.1` / `16.9` (`0.846`) | **Safe** (mild LC rise) |
+| **Half-Extreme Cutoff `P50`** | `+77.6` | `128.4` / **`68.6`** / **`34.8`** / `70.1` (`0.929`) | `33.0` / `13.8` / `16.7` / `29.8` (`0.942`) | **Surprising skewness peak** |
+| **2× / 5× Sharper Tail (`P95` / `P98`)** | `+210 / +238` | `24.4/20.1` / `30.6/37.5` / **`20.1/15.6`** (`0.895/0.880`) | `17.4/20.9` / `9.5/10.9` / `10.2/11.9` (`0.892/0.880`) | **Safe (robust)** |
+| **SES `0.5× / 2× / 4×`** (`0.3 / 1.2 / 2.4`) | `+180–183` | Blind `45.6 / 43.3 / 39.1`; Ora `21.5 / 21.6 / 20.9` | Blind `9.3 / 9.2 / 9.0`; Ora `12.0 / 11.1 / 11.3` | **Invariant** |
+| **Poison `0.5× / 2× / 3×`** (`7.5% / 30% / 45%`) | `+183` | Blind `44.4 / 43.1 / 51.0`; Ora `23.1 / 20.5 / 19.3` | Blind `8.3 / 11.4 / 15.7`; Ora `10.4 / 11.3 / 15.0` | **Robust up to `3×`** |
+| **Inverted `−1×`** (`γ_θ=−3.5`, low scorers) | `-117.0` | `176.7` / **`59.4`** / **`36.8`** / `40.0` (**`0.159`**) | `61.7` / `14.8` / `16.6` / `20.4` (`0.665`) | **Breaks `MT` item order** |
+| **Middle-Only** (inverted-U, `|z|≤0.7`) | `-10.1` | `156.4` / **`63.6`** / **`35.6`** / `52.1` (**`0.600`**) | `71.0` / `17.9`\* / `21.6` / `36.8` (`0.866`) | **Degrades both tails** |
+| **Bimodal U-Shape** (top + bottom) | `+27.8` | `70.8` / `18.9` / `37.6` / **`18.7`** (`0.960`) | `18.5` / `9.1` / `9.7` / `12.7` (`0.946`) | **Unwarp mismatch (`MT`)** |
+| **Private / Public Schools Only** | `+70 / -28` | `105/118` / **`26.4/25.2`** / `21.4/22.1` (`0.960/0.945`) | `30.5/46.5` / **`7.1/7.7`** / `10.2/6.6` (`0.929/0.968`) | **Safe (beats `1×`)** |
+| **30% Single Poison (`Perf / Spam / Book`)** | `+183` | `157/18/23` / `42.6/38.7/37.0` / `20.9/19.9/24.3` | `97/23/22` / `10.4/7.8/`**`20.0`** / `13.9/10.1/19.8` | **Safe (`LC` book hardest)** |
+
+*\*Sign-cancellation note on `2021 LC` (`Blind 3-Ed < Oracle`):* Across `2021 LC` distorted regimes (e.g., `middle_only` Blind `17.9` vs. Oracle `21.6`, `baseline_1x` `9.1` vs. `11.2`), `M2 Oracle` has an intrinsic negative score bias (`-8.1` to `-20.9 pts`), while the `3-Ed Bank`'s `LC` reference quantiles sit slightly harder than 2021 (`+0.018` to `+0.110` logits across `q08–q85`), adding a uniform `+4.5 pt` upward nudge that partially cancels `M2`'s negative bias (confirmed by `public_only`, where Oracle bias is small at `-2.9 pts`, the `+4.6 pt` shift overshoots zero to `+1.7`, and Oracle beats Blind `6.6` vs. `7.7`).
+
+![Assumption Scaling Sweeps (0x to 2x+)](../experiments/14_selection_assumption_sensitivity/fig1_assumption_scaling.png)
+
+![Structural Violations of Selection and Poison-Mix Assumptions](../experiments/14_selection_assumption_sensitivity/fig2_structural_violations.png)
+
+**Core Operational Takeaways**:
+1. **Magnitude errors (`0.5× → 2×+`) are harmless; *shape/direction* violations are what matter**: `M2` barely moves when SES, poison rate (up to `45%`), or upper-tail sharpness are half or double our assumed values, and handles pure school-sector viral adoption (`Private Only` / `Public Only`) even better than the baseline.
+2. **Watch the `P50` non-monotonic skewness peak**: A steep selection cut centered near the national median (`P50`, `+78 pt` MT / `+58 pt` LC) produces *worse* error (`MT` Blind `68.6`, Oracle `34.8`) than either an unbiased sample (`P0`) or a sharper upper tail (`P95/P98`) because half-normal truncation maximizes non-Gaussian skewness in the calibration sample.
+3. **True structural breaking points**: **Inverted low-scorer selection (`−1×`)** destroys `MT` item-difficulty ordering (`b_r = 0.159`, because low scorers guess near `c ≈ 0.20` on hard Math items where Fisher information vanishes); **Middle-only truncation** starves both tails (`MT b_r = 0.600`); and **Bimodal U-shaped sampling** exposes piecewise unwarping's one-sided left-truncation assumption (`M2 Linear Oracle = 18.7` vs. `M2 Unwarped Oracle = 37.6`). In production, monitoring the calibration sample's raw-score histogram (skewness & bimodality) can immediately flag whether left-truncation unwarping should be dialed back or replaced with linear alignment.
 
 ---
 
