@@ -21,11 +21,15 @@ Produces:
   - metrics.json (M=10 mean +/- SD for all estimators and consistent improvement ratios)
   - results.md (auto-generated directly from metrics.json, disclosing all tradeoffs/regressions)
   - fig_2015_vs_2026_comparison.png (consistent models plotted transparently across all 4 panels)
+  - fig_signed_error_srs_vs_biased.png (2x4 signed-error profiles across all 4 areas: SRS vs. Exam-Night)
 """
 
 from __future__ import annotations
 
+import argparse
+from concurrent.futures import ProcessPoolExecutor
 import json
+import os
 import time
 from pathlib import Path
 
@@ -201,7 +205,7 @@ def binned_error_stats(
     return np.array(centers), np.array(meds), np.array(q25s), np.array(q75s)
 
 
-def make_figure(summary: dict, saved_curves: dict) -> None:
+def make_figure(summary: dict, saved_curves: dict, out_dir: Path = OUT_DIR) -> None:
     fig, axes = plt.subplots(2, 2, figsize=(15.4, 11.4))
     fig.suptitle(
         f"11 Years of ENEM TRI Estimation: Bonet (2015) vs. Enemona (2026 M2 — 100% Blind on ENEM 2021, M={N_SEEDS} Seeds)",
@@ -407,11 +411,151 @@ def make_figure(summary: dict, saved_curves: dict) -> None:
     ax.grid(axis="y", alpha=0.28)
 
     fig.tight_layout(rect=[0, 0, 1, 0.96])
-    fig.savefig(OUT_DIR / "fig_2015_vs_2026_comparison.png", dpi=180)
+    fig.savefig(out_dir / "fig_2015_vs_2026_comparison.png", dpi=180)
     plt.close(fig)
 
 
-def write_results_md(summary: dict, elapsed: float) -> None:
+def make_signed_error_grid(summary: dict, saved_curves: dict, out_dir: Path = OUT_DIR) -> None:
+    """2x4 signed-error profiles across all 4 areas: Row 1 = Clean SRS, Row 2 = Exam-Night."""
+    fig, axes = plt.subplots(2, 4, figsize=(19.2, 9.6))
+    fig.suptitle(
+        f"Signed Error Profiles Across All 4 ENEM 2021 Areas: Clean Unbiased SRS vs. Realistic Exam Night (M={N_SEEDS} Seeds, Median Draw)",
+        fontsize=13.5,
+        fontweight="bold",
+        y=0.985,
+    )
+
+    c_2015 = "#d64541"  # crimson red
+    c_mid = "#e9a03b"  # amber intermediate baseline
+    c_2026_20 = "#1f9d8b"  # teal (2020 prior)
+    c_2026_3e = "#264653"  # deep navy (3-ed bank)
+
+    area_edges: dict[str, np.ndarray] = {
+        "MT": np.arange(350, 975, 45),
+        "CN": np.arange(340, 815, 35),
+        "CH": np.arange(340, 815, 35),
+        "LC": np.arange(320, 740, 30),
+    }
+    area_names: dict[str, str] = {
+        "MT": "Math (MT)",
+        "CN": "Natural Sciences (CN)",
+        "CH": "Human Sciences (CH)",
+        "LC": "Languages (LC)",
+    }
+
+    for col, area in enumerate(AREAS):
+        cur = saved_curves[area]
+        y_te = cur["y_te"]
+        edges = area_edges[area]
+        p99 = float(np.quantile(y_te, 0.99))
+
+        # --- Row 0: Clean Unbiased SRS ---
+        ax = axes[0, col]
+        s_srs = summary["srs"][area]
+        c15, m15, q25_15, q75_15 = binned_error_stats(y_te, cur["p15_srs"], edges)
+        cp20, mp20, _, _ = binned_error_stats(y_te, cur["p15_pop20_srs"], edges)
+        c20, m20, _, _ = binned_error_stats(y_te, cur["p26_20_srs"], edges)
+        c3e, m3e, q25_3e, q75_3e = binned_error_stats(y_te, cur["p26_3e_srs"], edges)
+
+        ax.axhline(0.0, color="black", lw=1.1, ls="--")
+        ax.axvline(p99, color="#718096", lw=1.0, ls=":", alpha=0.85)
+        ax.fill_between(c15, q25_15, q75_15, color=c_2015, alpha=0.13)
+        ax.plot(c15, m15, color=c_2015, lw=2.0, marker="o", ms=4.0, label="Bonet 2015")
+        ax.plot(cp20, mp20, color=c_mid, lw=1.8, ls="--", marker="^", ms=4.0, label="Bonet + 2020 Pop")
+        ax.plot(c20, m20, color=c_2026_20, lw=2.0, ls="--", marker="s", ms=4.0, label="Enemona 2026 (2020 Prior)")
+        ax.fill_between(c3e, q25_3e, q75_3e, color=c_2026_3e, alpha=0.17)
+        ax.plot(c3e, m3e, color=c_2026_3e, lw=2.3, marker="d", ms=4.0, label="Enemona 2026 (3-Ed Bank)")
+
+        ax.set_title(
+            f"SRS — {area_names[area]}\nTop-1% MAE: 2015={s_srs['bonet_2015']['top1_mae']:.1f} | 3-Ed={s_srs['enemona_2026_3ed']['top1_mae']:.1f}",
+            fontsize=10.0,
+            fontweight="bold",
+        )
+        ax.text(
+            p99,
+            0.96,
+            " P99",
+            transform=ax.get_xaxis_transform(),
+            ha="right",
+            va="top",
+            fontsize=7.8,
+            color="#4a5568",
+        )
+        ax.grid(alpha=0.28)
+        if col == 0:
+            ax.set_ylabel("Clean SRS Signed Error\nPredicted − Official (ENEM pts)", fontsize=9.5, fontweight="bold")
+
+        # --- Row 1: Realistic Exam Night (+Bias + 15% Mixed Poison) ---
+        ax = axes[1, col]
+        s_bp = summary["biased_poisoned"][area]
+        c15_b, m15_b, q25_15b, q75_15b = binned_error_stats(y_te, cur["p15_bp"], edges)
+        cmid_b, mmid_b, _, _ = binned_error_stats(y_te, cur["pm0_lin_bp"], edges)
+        c20_b, m20_b, q25_20b, q75_20b = binned_error_stats(y_te, cur["p26_20_bp"], edges)
+        c3e_b, m3e_b, q25_3eb, q75_3eb = binned_error_stats(y_te, cur["p26_3e_bp"], edges)
+
+        ax.axhline(0.0, color="black", lw=1.1, ls="--")
+        ax.axvline(p99, color="#718096", lw=1.0, ls=":", alpha=0.85)
+        ax.fill_between(c15_b, q25_15b, q75_15b, color=c_2015, alpha=0.13)
+        ax.plot(c15_b, m15_b, color=c_2015, lw=2.0, marker="o", ms=4.0, label="Bonet 2015")
+        ax.plot(cmid_b, mmid_b, color=c_mid, lw=1.8, ls="--", marker="^", ms=4.0, label="M0 + 2020 Linear Anchor")
+        ax.fill_between(c20_b, q25_20b, q75_20b, color=c_2026_20, alpha=0.15)
+        ax.plot(c20_b, m20_b, color=c_2026_20, lw=2.0, ls="--", marker="s", ms=4.0, label="Enemona 2026 (2020 Prior)")
+        ax.fill_between(c3e_b, q25_3eb, q75_3eb, color=c_2026_3e, alpha=0.17)
+        ax.plot(c3e_b, m3e_b, color=c_2026_3e, lw=2.3, marker="d", ms=4.0, label="Enemona 2026 (3-Ed Bank)")
+
+        ax.set_title(
+            f"Exam Night (+{s_bp['genuine_bias_pts']:.0f} pt Bias + 15% Poison) — {area}\n"
+            f"Top-1% MAE: 2015={s_bp['bonet_2015']['top1_mae']:.1f} | 3-Ed={s_bp['enemona_2026_3ed']['top1_mae']:.1f}",
+            fontsize=10.0,
+            fontweight="bold",
+        )
+        ax.text(
+            p99,
+            0.96,
+            " P99",
+            transform=ax.get_xaxis_transform(),
+            ha="right",
+            va="top",
+            fontsize=7.8,
+            color="#4a5568",
+        )
+        ax.set_xlabel(f"Official ENEM 2021 {area} Score", fontsize=9.2)
+        ax.grid(alpha=0.28)
+        if col == 0:
+            ax.set_ylabel("Exam-Night Signed Error\nPredicted − Official (ENEM pts)", fontsize=9.5, fontweight="bold")
+
+    # Shared row legends placed cleanly below each row's header/area
+    h_srs, l_srs = axes[0, 0].get_legend_handles_labels()
+    h_bp, l_bp = axes[1, 0].get_legend_handles_labels()
+    fig.legend(
+        h_srs,
+        l_srs,
+        loc="upper center",
+        bbox_to_anchor=(0.5, 0.945),
+        ncol=4,
+        frameon=True,
+        fontsize=9.2,
+        title="Row 1 (Clean Unbiased SRS)",
+        title_fontsize=9.0,
+    )
+    fig.legend(
+        h_bp,
+        l_bp,
+        loc="lower center",
+        bbox_to_anchor=(0.5, 0.008),
+        ncol=4,
+        frameon=True,
+        fontsize=9.2,
+        title="Row 2 (Realistic Exam Night: Severe Bias + 15% Mixed Poison)",
+        title_fontsize=9.0,
+    )
+
+    fig.tight_layout(rect=[0.0, 0.075, 1.0, 0.895])
+    fig.savefig(out_dir / "fig_signed_error_srs_vs_biased.png", dpi=180)
+    plt.close(fig)
+
+
+def write_results_md(summary: dict, elapsed: float, out_dir: Path = OUT_DIR) -> None:
     ratios = summary["consistent_exam_night_ratios"]
     lines: list[str] = [
         "# Experiment 12: 11 Years of ENEM TRI Estimation — Bonet (2015) vs. Enemona (2026 `M2`)",
@@ -482,11 +626,168 @@ def write_results_md(summary: dict, elapsed: float) -> None:
         "",
         "![Bonet 2015 vs Enemona 2026 Comparison](fig_2015_vs_2026_comparison.png)",
         "",
+        "---",
+        "",
+        "## 3. High-Scorer / Upper-Tail Behavior: Trend vs. Worst Case (SRS vs. Exam Night)",
+        "",
+        "In **Panel C** (`2021 LC` Unbiased SRS) above, `Enemona 2026 (3-Ed Bank)` and `Bonet 2015` converge above `~635 pts` (both underpredicting by `~-10` to `-14 pts`), even though `3-Ed Bank` cuts overall `LC` SRS MAE by more than half (`13.6 → 6.6`) and improves overall `LC` Top-1% MAE (`16.9 → 10.9`). Comparing all 4 areas side-by-side clarifies whether this is a fluke or a systematic pattern:",
+        "",
+        "- **On Clean Unbiased SRS, upper-tail convergence/regression is a real trend — and `LC` is *not* the worst case:**",
+        "  - `Enemona 2026 (3-Ed Bank)` still beats `Bonet 2015` on SRS Top-1% MAE in **`LC`** (`10.9` vs. `16.9`) and **`CN`** (`14.6` vs. `21.8`), slightly trails in **`CH`** (`17.0` vs. `16.1`), and **regresses materially in `MT`** (`58.2` vs. `47.0`).",
+        "  - **Two structural drivers** (see Technical Report §5.1 and Experiment 11):",
+        "    1. *Robustness tax on clean upper tails:* `M2`'s piecewise item-bank unwarping and aggressive $l_z$/contamination trimming (engineered to survive 15–30% exam-night poisoning) add mild upper-tail distortion when the calibration sample is already clean (e.g., on `2021 MT` clean SRS, unwarping adds `+15 pts` to Oracle `850+` MAE relative to linear scaling; on `CH`, trimming slightly increases Top-1% error).",
+        "    2. *Secular prior drift (`MT` specifically):* Pulling harder/wider 2015–2017 `MT` editions into the 2021 3-Ed Bank pushes top-end `MT` predictions upward (`+50` to `+60 pts` at `850+`), whereas single-year `2020 Prior` stays at `15.9` Top-1% MAE on `MT` SRS.",
+        "- **On Realistic Exam Night (+Bias + 15% Poison), the picture flips completely across all 4 areas:**",
+        "  - `Bonet 2015` collapses by `-100` to `-220 pts` across the entire scale including top scorers (`Top-1% MAE`: `115.7–202.8`).",
+        "  - `Enemona 2026 (3-Ed Bank)` holds near zero on **`LC`** (`Top-1% MAE = 10.7` vs. `121.3` — eliminating both Bonet 2015's `-120 pt` shift and `2020 Prior`'s `+15–20 pt` positive drift), **`CH`** (`7.3` vs. `141.8`), **`CN`** (`25.9` vs. `115.7`), and **`MT`** (`54.7` vs. `202.8`; `17.1` under `2020 Prior`).",
+        "",
+        "![Signed Error Profiles: Clean SRS vs. Realistic Exam Night Across All 4 Areas](fig_signed_error_srs_vs_biased.png)",
+        "",
     ]
-    (OUT_DIR / "results.md").write_text("\n".join(lines), encoding="utf-8")
+    (out_dir / "results.md").write_text("\n".join(lines), encoding="utf-8")
+
+
+def run_single_area(
+    a_idx: int,
+    area: str,
+    ref_2020: dict[str, float],
+    ref_3ed: dict[str, float],
+    pop20_m: float,
+    pop20_s: float,
+) -> tuple[str, dict, dict, dict]:
+    """Run all M=10 SRS and Exam-Night replications for a single ENEM area."""
+    ds_r = load_area(2021, area, parsed_root=PARSED_ROOT)
+    ds, _ = filter_dataset_to_active_official_items(
+        ds_r, load_official_params(2021, area, ds_r.co_prova, parsed_root=PARSED_ROOT)
+    )
+    rng = np.random.default_rng(700 + a_idx)
+    perm = rng.permutation(len(ds.scores))
+    te_idx, pool_idx = perm[:N_TEST], perm[N_TEST:]
+    u_te, m_te, y_te = ds.responses[te_idx], ds.observed_mask[te_idx], ds.scores[te_idx]
+
+    srs_runs: dict[str, list[dict[str, float]]] = {
+        "bonet_2015": [],
+        "bonet_2015_pop2020": [],
+        "enemona_2026_2020prior": [],
+        "enemona_2026_3ed": [],
+    }
+    bp_runs: dict[str, list[dict[str, float]]] = {
+        "bonet_2015": [],
+        "m0_linear_2020": [],
+        "enemona_2026_2020prior": [],
+        "enemona_2026_3ed": [],
+    }
+    bp_biases: list[float] = []
+    srs_preds_store: list[dict[str, np.ndarray]] = []
+    bp_preds_store: list[dict[str, np.ndarray]] = []
+
+    for rep in range(N_SEEDS):
+        # 1. Clean unbiased SRS
+        s_seed = 20_000 + a_idx * 100 + rep
+        sim_srs = simulate_biased_poisoned_sample(
+            ds, pool_idx, n_samples=N_CAL, poison_rate=0.0, seed=s_seed
+        )
+        mod_srs = fit_m0_naive(sim_srs.responses, sim_srs.observed_mask)
+        p15_s = score_bonet_2015(area, mod_srs, u_te, m_te)
+        p15_p20 = score_bonet_anchored_2020_pop(mod_srs, u_te, m_te, pop20_m, pop20_s)
+        p26_20_s = run_enemona_2026(
+            area, sim_srs.responses, sim_srs.observed_mask, u_te, m_te, ref_2020, s_seed + 50
+        )
+        p26_3e_s = run_enemona_2026(
+            area, sim_srs.responses, sim_srs.observed_mask, u_te, m_te, ref_3ed, s_seed + 50
+        )
+        srs_runs["bonet_2015"].append(calc_metrics(p15_s, y_te))
+        srs_runs["bonet_2015_pop2020"].append(calc_metrics(p15_p20, y_te))
+        srs_runs["enemona_2026_2020prior"].append(calc_metrics(p26_20_s, y_te))
+        srs_runs["enemona_2026_3ed"].append(calc_metrics(p26_3e_s, y_te))
+        srs_preds_store.append(
+            {
+                "p15_srs": p15_s,
+                "p15_pop20_srs": p15_p20,
+                "p26_20_srs": p26_20_s,
+                "p26_3e_srs": p26_3e_s,
+            }
+        )
+
+        # 2. Realistic exam-night: severe bias + 15% mixed poison
+        b_seed = 40_000 + a_idx * 100 + rep
+        sim_bp = simulate_biased_poisoned_sample(
+            ds,
+            pool_idx,
+            n_samples=N_CAL,
+            bias_gamma_theta=3.5,
+            bias_gamma_ses=0.6,
+            bias_center_pct=90.0,
+            poison_rate=0.15,
+            poison_mix=(0.40, 0.35, 0.25),
+            seed=b_seed,
+        )
+        bp_biases.append(float(sim_bp.genuine_scores.mean() - ds.scores.mean()))
+        mod_bp = fit_m0_naive(sim_bp.responses, sim_bp.observed_mask)
+        p15_b = score_bonet_2015(area, mod_bp, u_te, m_te)
+        pm0_lin_b = score_m0_linear_2020(area, mod_bp, u_te, m_te, ref_2020)
+        p26_20_b = run_enemona_2026(
+            area, sim_bp.responses, sim_bp.observed_mask, u_te, m_te, ref_2020, b_seed + 50
+        )
+        p26_3e_b = run_enemona_2026(
+            area, sim_bp.responses, sim_bp.observed_mask, u_te, m_te, ref_3ed, b_seed + 50
+        )
+        bp_runs["bonet_2015"].append(calc_metrics(p15_b, y_te))
+        bp_runs["m0_linear_2020"].append(calc_metrics(pm0_lin_b, y_te))
+        bp_runs["enemona_2026_2020prior"].append(calc_metrics(p26_20_b, y_te))
+        bp_runs["enemona_2026_3ed"].append(calc_metrics(p26_3e_b, y_te))
+        bp_preds_store.append(
+            {
+                "p15_bp": p15_b,
+                "pm0_lin_bp": pm0_lin_b,
+                "p26_20_bp": p26_20_b,
+                "p26_3e_bp": p26_3e_b,
+            }
+        )
+
+    srs_agg = {k: agg_metrics(v) for k, v in srs_runs.items()}
+    bp_agg = {
+        "genuine_bias_pts": round(float(np.mean(bp_biases)), 1),
+        **{k: agg_metrics(v) for k, v in bp_runs.items()},
+    }
+    # Pick representative draw closest to the 10-seed mean MAE (never cherry-picked!)
+    bp_maes = np.array([r["mae"] for r in bp_runs["enemona_2026_2020prior"]])
+    rep_bp = int(np.argmin(np.abs(bp_maes - bp_maes.mean())))
+    srs_maes = np.array([r["mae"] for r in srs_runs["enemona_2026_3ed"]])
+    rep_srs = int(np.argmin(np.abs(srs_maes - srs_maes.mean())))
+    curves = {
+        "y_te": y_te,
+        **srs_preds_store[rep_srs],
+        **bp_preds_store[rep_bp],
+    }
+    return area, srs_agg, bp_agg, curves
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--out-dir", type=Path, default=OUT_DIR)
+    parser.add_argument("--curves-cache", type=Path, default=None)
+    parser.add_argument("--replot-only", action="store_true")
+    args = parser.parse_args()
+    out_dir: Path = args.out_dir
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    if args.replot_only and args.curves_cache and args.curves_cache.exists():
+        summary = json.loads((out_dir / "metrics.json").read_text(encoding="utf-8"))
+        npz = np.load(args.curves_cache)
+        saved_curves = {}
+        for area in AREAS:
+            saved_curves[area] = {
+                k.split("__", 1)[1]: npz[k]
+                for k in npz.files
+                if k.startswith(f"{area}__")
+            }
+        make_figure(summary, saved_curves, out_dir=out_dir)
+        make_signed_error_grid(summary, saved_curves, out_dir=out_dir)
+        write_results_md(summary, summary.get("elapsed_seconds", 0.0), out_dir=out_dir)
+        print(f"Replotted into {out_dir}", flush=True)
+        return
+
     t0 = time.perf_counter()
     exp11 = json.loads(EXP11_METRICS.read_text(encoding="utf-8"))
     yearly = exp11["part1_historical_recovery"]["yearly_refs"]
@@ -519,136 +820,59 @@ def main() -> None:
     }
     saved_curves: dict = {}
 
-    for a_idx, area in enumerate(AREAS):
-        ds_r = load_area(2021, area, parsed_root=PARSED_ROOT)
-        ds, _ = filter_dataset_to_active_official_items(
-            ds_r, load_official_params(2021, area, ds_r.co_prova, parsed_root=PARSED_ROOT)
-        )
-        rng = np.random.default_rng(700 + a_idx)
-        perm = rng.permutation(len(ds.scores))
-        te_idx, pool_idx = perm[:N_TEST], perm[N_TEST:]
-        u_te, m_te, y_te = ds.responses[te_idx], ds.observed_mask[te_idx], ds.scores[te_idx]
+    # Run independent areas in parallel (deterministic seeds -> identical metrics)
+    max_workers = min(len(AREAS), os.cpu_count() or 1)
+    with ProcessPoolExecutor(max_workers=max_workers) as pool:
+        futs = [
+            pool.submit(
+                run_single_area,
+                a_idx,
+                area,
+                get_2020_ref(area),
+                get_3ed_ref(area),
+                pop20_stats[area][0],
+                pop20_stats[area][1],
+            )
+            for a_idx, area in enumerate(AREAS)
+        ]
+        results = [f.result() for f in futs]
 
-        ref_3ed = get_3ed_ref(area)
-        ref_2020 = get_2020_ref(area)
-        pop20_m, pop20_s = pop20_stats[area]
-
-        srs_runs: dict[str, list[dict[str, float]]] = {
-            "bonet_2015": [],
-            "bonet_2015_pop2020": [],
-            "enemona_2026_2020prior": [],
-            "enemona_2026_3ed": [],
-        }
-        bp_runs: dict[str, list[dict[str, float]]] = {
-            "bonet_2015": [],
-            "m0_linear_2020": [],
-            "enemona_2026_2020prior": [],
-            "enemona_2026_3ed": [],
-        }
-        bp_biases: list[float] = []
-        srs_preds_store: list[dict[str, np.ndarray]] = []
-        bp_preds_store: list[dict[str, np.ndarray]] = []
-
-        for rep in range(N_SEEDS):
-            # 1. Clean unbiased SRS
-            s_seed = 20_000 + a_idx * 100 + rep
-            sim_srs = simulate_biased_poisoned_sample(
-                ds, pool_idx, n_samples=N_CAL, poison_rate=0.0, seed=s_seed
-            )
-            mod_srs = fit_m0_naive(sim_srs.responses, sim_srs.observed_mask)
-            p15_s = score_bonet_2015(area, mod_srs, u_te, m_te)
-            p15_p20 = score_bonet_anchored_2020_pop(mod_srs, u_te, m_te, pop20_m, pop20_s)
-            p26_20_s = run_enemona_2026(
-                area, sim_srs.responses, sim_srs.observed_mask, u_te, m_te, ref_2020, s_seed + 50
-            )
-            p26_3e_s = run_enemona_2026(
-                area, sim_srs.responses, sim_srs.observed_mask, u_te, m_te, ref_3ed, s_seed + 50
-            )
-            srs_runs["bonet_2015"].append(calc_metrics(p15_s, y_te))
-            srs_runs["bonet_2015_pop2020"].append(calc_metrics(p15_p20, y_te))
-            srs_runs["enemona_2026_2020prior"].append(calc_metrics(p26_20_s, y_te))
-            srs_runs["enemona_2026_3ed"].append(calc_metrics(p26_3e_s, y_te))
-            if area in ("MT", "LC"):
-                srs_preds_store.append(
-                    {"p15_srs": p15_s, "p26_20_srs": p26_20_s, "p26_3e_srs": p26_3e_s}
-                )
-
-            # 2. Realistic exam-night: severe bias + 15% mixed poison
-            b_seed = 40_000 + a_idx * 100 + rep
-            sim_bp = simulate_biased_poisoned_sample(
-                ds,
-                pool_idx,
-                n_samples=N_CAL,
-                bias_gamma_theta=3.5,
-                bias_gamma_ses=0.6,
-                bias_center_pct=90.0,
-                poison_rate=0.15,
-                poison_mix=(0.40, 0.35, 0.25),
-                seed=b_seed,
-            )
-            bp_biases.append(float(sim_bp.genuine_scores.mean() - ds.scores.mean()))
-            mod_bp = fit_m0_naive(sim_bp.responses, sim_bp.observed_mask)
-            p15_b = score_bonet_2015(area, mod_bp, u_te, m_te)
-            pm0_lin_b = score_m0_linear_2020(area, mod_bp, u_te, m_te, ref_2020)
-            p26_20_b = run_enemona_2026(
-                area, sim_bp.responses, sim_bp.observed_mask, u_te, m_te, ref_2020, b_seed + 50
-            )
-            p26_3e_b = run_enemona_2026(
-                area, sim_bp.responses, sim_bp.observed_mask, u_te, m_te, ref_3ed, b_seed + 50
-            )
-            bp_runs["bonet_2015"].append(calc_metrics(p15_b, y_te))
-            bp_runs["m0_linear_2020"].append(calc_metrics(pm0_lin_b, y_te))
-            bp_runs["enemona_2026_2020prior"].append(calc_metrics(p26_20_b, y_te))
-            bp_runs["enemona_2026_3ed"].append(calc_metrics(p26_3e_b, y_te))
-            if area in ("MT", "LC"):
-                bp_preds_store.append(
-                    {
-                        "p15_bp": p15_b,
-                        "pm0_lin_bp": pm0_lin_b,
-                        "p26_20_bp": p26_20_b,
-                        "p26_3e_bp": p26_3e_b,
-                    }
-                )
-
-        summary["srs"][area] = {k: agg_metrics(v) for k, v in srs_runs.items()}
-        summary["biased_poisoned"][area] = {
-            "genuine_bias_pts": round(float(np.mean(bp_biases)), 1),
-            **{k: agg_metrics(v) for k, v in bp_runs.items()},
-        }
-        m15 = summary["biased_poisoned"][area]["bonet_2015"]["mae"]
-        m20 = summary["biased_poisoned"][area]["enemona_2026_2020prior"]["mae"]
-        m3e = summary["biased_poisoned"][area]["enemona_2026_3ed"]["mae"]
+    for area, srs_agg, bp_agg, curves in results:
+        summary["srs"][area] = srs_agg
+        summary["biased_poisoned"][area] = bp_agg
+        saved_curves[area] = curves
+        m15 = bp_agg["bonet_2015"]["mae"]
+        m20 = bp_agg["enemona_2026_2020prior"]["mae"]
+        m3e = bp_agg["enemona_2026_3ed"]["mae"]
         summary["consistent_exam_night_ratios"]["vs_2020prior"][area] = round(m15 / m20, 2)
         summary["consistent_exam_night_ratios"]["vs_3ed"][area] = round(m15 / m3e, 2)
 
         print(
-            f"2021 {area} (M={N_SEEDS}) | SRS: 2015={summary['srs'][area]['bonet_2015']['mae']:4.1f}  "
-            f"2015+Pop20={summary['srs'][area]['bonet_2015_pop2020']['mae']:4.1f}  "
-            f"M2(2020)={summary['srs'][area]['enemona_2026_2020prior']['mae']:4.1f}  "
-            f"M2(3Ed)={summary['srs'][area]['enemona_2026_3ed']['mae']:4.1f} | "
-            f"EXAM-NIGHT: 2015={m15:5.1f}  M0+Lin20={summary['biased_poisoned'][area]['m0_linear_2020']['mae']:5.1f}  "
+            f"2021 {area} (M={N_SEEDS}) | SRS: 2015={srs_agg['bonet_2015']['mae']:4.1f}  "
+            f"2015+Pop20={srs_agg['bonet_2015_pop2020']['mae']:4.1f}  "
+            f"M2(2020)={srs_agg['enemona_2026_2020prior']['mae']:4.1f}  "
+            f"M2(3Ed)={srs_agg['enemona_2026_3ed']['mae']:4.1f} | "
+            f"EXAM-NIGHT: 2015={m15:5.1f}  M0+Lin20={bp_agg['m0_linear_2020']['mae']:5.1f}  "
             f"M2(2020)={m20:4.1f} ({m15/m20:.2f}x)  M2(3Ed)={m3e:4.1f} ({m15/m3e:.2f}x)",
             flush=True,
         )
 
-        if area in ("MT", "LC"):
-            # Pick representative draw closest to the 10-seed mean MAE (never cherry-picked!)
-            bp_maes = np.array([r["mae"] for r in bp_runs["enemona_2026_2020prior"]])
-            rep_bp = int(np.argmin(np.abs(bp_maes - bp_maes.mean())))
-            srs_maes = np.array([r["mae"] for r in srs_runs["enemona_2026_3ed"]])
-            rep_srs = int(np.argmin(np.abs(srs_maes - srs_maes.mean())))
-            saved_curves[area] = {
-                "y_te": y_te,
-                **srs_preds_store[rep_srs],
-                **bp_preds_store[rep_bp],
-            }
+    if args.curves_cache is not None:
+        args.curves_cache.parent.mkdir(parents=True, exist_ok=True)
+        flat = {
+            f"{area}__{k}": arr
+            for area, d in saved_curves.items()
+            for k, arr in d.items()
+        }
+        np.savez_compressed(args.curves_cache, **flat)
 
-    make_figure(summary, saved_curves)
+    make_figure(summary, saved_curves, out_dir=out_dir)
+    make_signed_error_grid(summary, saved_curves, out_dir=out_dir)
     elapsed = round(time.perf_counter() - t0, 1)
     summary["elapsed_seconds"] = elapsed
-    (OUT_DIR / "metrics.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
-    write_results_md(summary, elapsed)
-    print(f"\nDone in {elapsed:.1f}s -> {OUT_DIR / 'metrics.json'}, results.md & figure", flush=True)
+    (out_dir / "metrics.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+    write_results_md(summary, elapsed, out_dir=out_dir)
+    print(f"\nDone in {elapsed:.1f}s -> {out_dir / 'metrics.json'}, results.md & figures", flush=True)
 
 
 if __name__ == "__main__":

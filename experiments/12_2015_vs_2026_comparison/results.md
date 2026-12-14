@@ -1,6 +1,6 @@
 # Experiment 12: 11 Years of ENEM TRI Estimation — Bonet (2015) vs. Enemona (2026 `M2`)
 
-**Runtime:** `427.3s` | **Target:** Out-of-time ENEM 2021 (zero 2021 leakage) | **Replications:** `M = 10` independent `N = 10,000` draws per cell (`20,000` disjoint held-out test students per area).
+**Runtime:** `119.8s` | **Target:** Out-of-time ENEM 2021 (zero 2021 leakage) | **Replications:** `M = 10` independent `N = 10,000` draws per cell (`20,000` disjoint held-out test students per area).
 
 ## Methodological Fidelity & Baseline Transparency
 
@@ -44,3 +44,20 @@
 - On **SRS Top-1% MAE**, `Enemona 2026 (3-Ed Bank)` regresses relative to `Bonet 2015` on `MT` (due to importing 2015/2017's harder `MT` difficulty regime) and `CH` (due to `M2`'s aggressive $l_z$/contamination trimming on clean data).
 
 ![Bonet 2015 vs Enemona 2026 Comparison](fig_2015_vs_2026_comparison.png)
+
+---
+
+## 3. High-Scorer / Upper-Tail Behavior: Trend vs. Worst Case (SRS vs. Exam Night)
+
+In **Panel C** (`2021 LC` Unbiased SRS) above, `Enemona 2026 (3-Ed Bank)` and `Bonet 2015` converge above `~635 pts` (both underpredicting by `~-10` to `-14 pts`), even though `3-Ed Bank` cuts overall `LC` SRS MAE by more than half (`13.6 → 6.6`) and improves overall `LC` Top-1% MAE (`16.9 → 10.9`). Comparing all 4 areas side-by-side clarifies whether this is a fluke or a systematic pattern:
+
+- **On Clean Unbiased SRS, upper-tail convergence/regression is a real trend — and `LC` is *not* the worst case:**
+  - `Enemona 2026 (3-Ed Bank)` still beats `Bonet 2015` on SRS Top-1% MAE in **`LC`** (`10.9` vs. `16.9`) and **`CN`** (`14.6` vs. `21.8`), slightly trails in **`CH`** (`17.0` vs. `16.1`), and **regresses materially in `MT`** (`58.2` vs. `47.0`).
+  - **Two structural drivers** (see Technical Report §5.1 and Experiment 11):
+    1. *Robustness tax on clean upper tails:* `M2`'s piecewise item-bank unwarping and aggressive $l_z$/contamination trimming (engineered to survive 15–30% exam-night poisoning) add mild upper-tail distortion when the calibration sample is already clean (e.g., on `2021 MT` clean SRS, unwarping adds `+15 pts` to Oracle `850+` MAE relative to linear scaling; on `CH`, trimming slightly increases Top-1% error).
+    2. *Secular prior drift (`MT` specifically):* Pulling harder/wider 2015–2017 `MT` editions into the 2021 3-Ed Bank pushes top-end `MT` predictions upward (`+50` to `+60 pts` at `850+`), whereas single-year `2020 Prior` stays at `15.9` Top-1% MAE on `MT` SRS.
+- **On Realistic Exam Night (+Bias + 15% Poison), the picture flips completely across all 4 areas:**
+  - `Bonet 2015` collapses by `-100` to `-220 pts` across the entire scale including top scorers (`Top-1% MAE`: `115.7–202.8`).
+  - `Enemona 2026 (3-Ed Bank)` holds near zero on **`LC`** (`Top-1% MAE = 10.7` vs. `121.3` — eliminating both Bonet 2015's `-120 pt` shift and `2020 Prior`'s `+15–20 pt` positive drift), **`CH`** (`7.3` vs. `141.8`), **`CN`** (`25.9` vs. `115.7`), and **`MT`** (`54.7` vs. `202.8`; `17.1` under `2020 Prior`).
+
+![Signed Error Profiles: Clean SRS vs. Realistic Exam Night Across All 4 Areas](fig_signed_error_srs_vs_biased.png)
