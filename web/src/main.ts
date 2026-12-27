@@ -16,6 +16,8 @@ import {
   renderSignedErrorChart,
   type BarGroup,
 } from './charts';
+import { renderExtraExperiments, type ExtraExpUiState } from './experiments_extra';
+import { bindGlossaryPopovers, renderGlossarySection } from './glossary';
 
 interface ModelMetrics {
   mae: number;
@@ -25,7 +27,16 @@ interface ModelMetrics {
   top1_mae_sd?: number;
 }
 
+interface Exp17StructuralCell {
+  genuine_bias_pts: number;
+  w_bias: number;
+  m2_old: ModelMetrics;
+  m3_lean_adaptive: ModelMetrics;
+}
+
 interface ExpData {
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  [key: string]: any;
   exp12: {
     n_seeds: number;
     srs: Record<string, Record<string, ModelMetrics>>;
@@ -50,23 +61,16 @@ interface ExpData {
         >
       >
     >;
-    structural_2021: Record<
-      string,
-      Record<
-        string,
-        {
-          genuine_bias_pts: number;
-          w_bias_mean: number;
-          models: Record<string, ModelMetrics>;
-        }
-      >
-    >;
+    structural_2021: Record<string, Record<string, Exp17StructuralCell>>;
   };
 }
 
 const BASE = import.meta.env.BASE_URL;
+const ALL_EXP_IDS = [
+  '01', '02', '03', '04', '05', '06', '07', '08', '09',
+  '10', '11', '12', '13', '14', '15', '16', '17', '18',
+] as const;
 
-// App state
 const state = {
   lang: detectInitialLang(),
   meta: null as DatasetMeta | null,
@@ -78,7 +82,7 @@ const state = {
   // Starters coherence (44 items sorted by official b)
   sortedItems: [] as ItemMeta[],
   hits: new Uint8Array(44),
-  // Live IRT Lab
+  // Live IRT Lab (auto-loaded)
   datasetLoaded: false,
   datasetLoading: false,
   labRunning: false,
@@ -97,19 +101,29 @@ const state = {
   exp17Area: 'all' as string,
   exp17Metric: 'mae' as 'mae' | 'top1_mae',
   exp17StructArea: 'MT' as 'MT' | 'LC',
+  // Extra experiments UI state
+  extraUi: {
+    exp02Area: 'MT',
+    exp08Regime: 'S1_plus200_15pct',
+    exp10Tab: 'ablation',
+    exp14Area: 'MT',
+    exp15Scale: '1x',
+    exp16Year: '2018',
+  } as ExtraExpUiState,
   swReady: false,
 };
 
 let irtWorker: Worker | null = null;
+let tocObserver: IntersectionObserver | null = null;
 
 function detectInitialLang(): Lang {
   const params = new URLSearchParams(window.location.search);
   const q = params.get('lang');
-  if (q === 'pt-BR' || q === 'pt') return 'pt-BR';
   if (q === 'en') return 'en';
+  if (q === 'pt-BR' || q === 'pt') return 'pt-BR';
   const saved = localStorage.getItem('enemona-lang');
-  if (saved === 'pt-BR' || saved === 'en') return saved;
-  return navigator.language.toLowerCase().startsWith('pt') ? 'pt-BR' : 'en';
+  if (saved === 'en' || saved === 'pt-BR') return saved;
+  return 'pt-BR';
 }
 
 function setLang(lang: Lang): void {
@@ -146,6 +160,8 @@ async function init(): Promise<void> {
   applyCoherencePreset('coherent');
 
   renderAll();
+  // Auto-load the 195 KB binary dataset immediately without asking
+  void load25kDataset(true);
 }
 
 function registerServiceWorker(): void {
@@ -170,6 +186,10 @@ function ensureWorker(): Worker {
         state.datasetLoading = false;
         state.datasetLoaded = true;
         renderLabSection();
+        // Auto-run initial calibration once loaded so charts are immediately visible
+        if (!state.labResult && !state.labRunning) {
+          runLabCalibration();
+        }
       } else if (msg.type === 'progress') {
         const half = msg.phase === 'naive' ? 0 : 50;
         state.labProgressPct = Math.round(half + (msg.iter / msg.total) * 50);
@@ -191,15 +211,21 @@ function ensureWorker(): Worker {
   return irtWorker;
 }
 
-async function load25kDataset(): Promise<void> {
+async function load25kDataset(auto = false): Promise<void> {
   if (!state.meta || state.datasetLoading || state.datasetLoaded) return;
   state.datasetLoading = true;
-  renderLabSection();
-  const res = await fetch(`${BASE}data/enem_2021_mt_25k.bin`);
-  const buffer = await res.arrayBuffer();
-  const worker = ensureWorker();
-  const req: WorkerRequest = { type: 'load', buffer, meta: state.meta };
-  worker.postMessage(req, [buffer]);
+  if (!auto) renderLabSection();
+  try {
+    const res = await fetch(`${BASE}data/enem_2021_mt_25k.bin`);
+    const buffer = await res.arrayBuffer();
+    const worker = ensureWorker();
+    const req: WorkerRequest = { type: 'load', buffer, meta: state.meta };
+    worker.postMessage(req, [buffer]);
+  } catch (err) {
+    state.datasetLoading = false;
+    state.labProgressText = err instanceof Error ? err.message : String(err);
+    renderLabSection();
+  }
 }
 
 function runLabCalibration(): void {
@@ -226,59 +252,121 @@ function updateLabProgressDom(): void {
   if (txt) txt.textContent = state.labProgressText;
 }
 
+function setupTocObserver(): void {
+  tocObserver?.disconnect();
+  const sectionIds = [
+    'hero',
+    'starters',
+    'lab',
+    'journey',
+    ...ALL_EXP_IDS.map((id) => `exp${id}`),
+    'glossary',
+    'references',
+  ];
+  const links = new Map<string, HTMLAnchorElement>();
+  document.querySelectorAll<HTMLAnchorElement>('.toc-list a').forEach((a) => {
+    const id = a.getAttribute('href')?.replace(/^#/, '');
+    if (id) links.set(id, a);
+  });
+
+  const setActive = (id: string) => {
+    links.forEach((a, key) => a.classList.toggle('active', key === id));
+  };
+  setActive('hero');
+
+  tocObserver = new IntersectionObserver(
+    (entries) => {
+      const visible = entries
+        .filter((e) => e.isIntersecting)
+        .sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+      if (visible.length > 0) {
+        setActive(visible[0].target.id);
+      }
+    },
+    { rootMargin: '-12% 0px -70% 0px', threshold: 0 }
+  );
+
+  for (const id of sectionIds) {
+    const el = document.getElementById(id);
+    if (el) tocObserver.observe(el);
+  }
+}
+
 function renderAll(): void {
   const t = COPY[state.lang];
   document.title = t.metaTitle;
   const root = document.getElementById('app');
   if (!root) return;
 
+  const expTocLinks = ALL_EXP_IDS.map(
+    (id) => `<li><a class="sub" href="#exp${id}">Exp ${id}</a></li>`
+  ).join('');
+  const expSections = ALL_EXP_IDS.map((id) => `<section id="exp${id}"></section>`).join('');
+
   root.innerHTML = `
     <header class="topbar">
       <div class="topbar-inner">
-        <a class="brand" href="#">enemona</a>
-        <nav class="nav-links" aria-label="Primary">
-          <a href="#starters">${t.nav.starters}</a>
-          <a href="#lab">${t.nav.lab}</a>
-          <a href="#exp12">${t.nav.exp12}</a>
-          <a href="#exp17">${t.nav.exp17}</a>
-        </nav>
+        <a class="brand" href="#hero">enemona</a>
         <div class="lang-switch" role="group" aria-label="Language">
-          <button id="lang-en" class="${state.lang === 'en' ? 'active' : ''}">EN</button>
           <button id="lang-pt" class="${state.lang === 'pt-BR' ? 'active' : ''}">PT-BR</button>
+          <button id="lang-en" class="${state.lang === 'en' ? 'active' : ''}">EN</button>
         </div>
       </div>
+      <nav class="mobile-nav" aria-label="Sections">
+        <a href="#starters">${t.nav.starters}</a>
+        <a href="#lab">${t.nav.lab}</a>
+        <a href="#journey">${t.nav.journey}</a>
+        <a href="#glossary">${t.nav.glossary}</a>
+        <a href="#references">${t.nav.references}</a>
+      </nav>
     </header>
 
-    <main>
-      <section id="hero">
-        <p class="kicker">${t.hero.kicker}</p>
-        <h1>${t.hero.title}</h1>
-        <p class="lead">${t.hero.subtitle}</p>
-        <p class="scope-note">${t.hero.scopeNote}</p>
-        <div class="stats-strip">
-          <div class="stat-item">
-            <div class="stat-value">32.3 pts</div>
-            <div class="stat-label">${t.hero.stat1Label}</div>
-            <div class="stat-sub">${t.hero.stat1Sub}</div>
-          </div>
-          <div class="stat-item">
-            <div class="stat-value">21.6 pts</div>
-            <div class="stat-label">${t.hero.stat2Label}</div>
-            <div class="stat-sub">${t.hero.stat2Sub}</div>
-          </div>
-          <div class="stat-item">
-            <div class="stat-value">2.01×</div>
-            <div class="stat-label">${t.hero.stat3Label}</div>
-            <div class="stat-sub">${t.hero.stat3Sub}</div>
-          </div>
-        </div>
-      </section>
+    <div class="page-shell">
+      <aside class="sidebar" aria-label="${t.indexTitle}">
+        <p class="sidebar-title">${t.indexTitle}</p>
+        <ul class="toc-list">
+          <li><a href="#hero">${t.nav.overview}</a></li>
+          <li><a href="#starters">${t.nav.starters}</a></li>
+          <li><a href="#lab">${t.nav.lab}</a></li>
+          <li><a href="#journey">${t.nav.journey}</a></li>
+          ${expTocLinks}
+          <li><a href="#glossary">${t.nav.glossary}</a></li>
+          <li><a href="#references">${t.nav.references}</a></li>
+        </ul>
+      </aside>
 
-      <section id="starters"></section>
-      <section id="lab"></section>
-      <section id="exp12"></section>
-      <section id="exp17"></section>
-    </main>
+      <main>
+        <section id="hero">
+          <h1>${t.hero.title}</h1>
+          <p class="lead">${t.hero.subtitle}</p>
+          <p class="scope-note">${t.hero.scopeNote}</p>
+          <div class="stats-strip">
+            <div class="stat-item">
+              <div class="stat-value">32.3 pts</div>
+              <div class="stat-label">${t.hero.stat1Label}</div>
+              <div class="stat-sub">${t.hero.stat1Sub}</div>
+            </div>
+            <div class="stat-item">
+              <div class="stat-value">21.6 pts</div>
+              <div class="stat-label">${t.hero.stat2Label}</div>
+              <div class="stat-sub">${t.hero.stat2Sub}</div>
+            </div>
+            <div class="stat-item">
+              <div class="stat-value">2.01×</div>
+              <div class="stat-label">${t.hero.stat3Label}</div>
+              <div class="stat-sub">${t.hero.stat3Sub}</div>
+            </div>
+          </div>
+        </section>
+
+        <section id="starters"></section>
+        <section id="lab"></section>
+        <section id="journey"></section>
+        ${expSections}
+        <section id="glossary"></section>
+        <section id="references"></section>
+      </main>
+    </div>
 
     <footer>
       <span>${t.footer.text}</span>
@@ -286,11 +374,23 @@ function renderAll(): void {
     </footer>
   `;
 
-  document.getElementById('lang-en')?.addEventListener('click', () => setLang('en'));
   document.getElementById('lang-pt')?.addEventListener('click', () => setLang('pt-BR'));
+  document.getElementById('lang-en')?.addEventListener('click', () => setLang('en'));
 
   renderStartersSection();
   renderLabSection();
+  renderJourneySection();
+  renderAllExperiments();
+  const glossEl = document.getElementById('glossary');
+  if (glossEl) renderGlossarySection(glossEl, state.lang);
+  renderReferencesSection();
+  bindGlossaryPopovers(root, state.lang);
+  setupTocObserver();
+}
+
+function renderAllExperiments(): void {
+  if (!state.exp) return;
+  renderExtraExperiments(state.exp, state.lang, state.extraUi, () => renderAllExperiments());
   renderExp12Section();
   renderExp17Section();
 }
@@ -305,8 +405,8 @@ function renderStartersSection(): void {
   el.innerHTML = `
     <h2>${t.title}</h2>
     <p class="lead">${t.lead}</p>
-    <p>${t.p1}</p>
-    <p>${t.p2}</p>
+    <p>${t.p1Html}</p>
+    <p>${t.p2Html}</p>
 
     <h3>${t.iccTitle}</h3>
     <p>${t.iccDesc}</p>
@@ -340,7 +440,7 @@ function renderStartersSection(): void {
 
     <div class="callout attention">
       <div class="callout-title">${t.takeawayTitle}</div>
-      <p>${t.takeawayBody}</p>
+      <p>${t.takeawayBodyHtml}</p>
     </div>
   `;
 
@@ -493,7 +593,7 @@ function renderCoherenceWidget(): void {
   });
 }
 
-/* ---------------- Section 2: Live In-Browser IRT Lab ---------------- */
+/* ---------------- Section 2: Live In-Browser IRT Lab (Auto-Loaded) ---------------- */
 
 function renderLabSection(): void {
   const el = document.getElementById('lab');
@@ -504,50 +604,44 @@ function renderLabSection(): void {
 
   el.innerHTML = `
     <h2>${t.title}</h2>
-    <p class="lead">${t.lead}</p>
+    <p class="lead">${t.leadHtml}</p>
 
     <div class="controls-row">
       ${
-        !state.datasetLoaded
-          ? `<button class="btn" id="lab-load-btn" ${state.datasetLoading ? 'disabled' : ''}>${state.datasetLoading ? t.loadingBtn : t.loadBtn}</button>`
-          : `<span class="status-line" style="margin:0;color:#15803d">● ${t.loadedStatus}</span>`
+        state.datasetLoaded
+          ? `<span class="status-line" style="margin:0;color:#15803d">● ${t.loadedStatus}</span>`
+          : `<span class="status-line" style="margin:0">${t.loadingBtn}</span>`
       }
     </div>
 
+    <div class="controls-row">
+      <button class="btn secondary" id="lab-preset-srs" ${!state.datasetLoaded ? 'disabled' : ''}>${t.presetSrs}</button>
+      <button class="btn secondary" id="lab-preset-en" ${!state.datasetLoaded ? 'disabled' : ''}>${t.presetExamNight}</button>
+      <button class="btn secondary" id="lab-preset-sev" ${!state.datasetLoaded ? 'disabled' : ''}>${t.presetSevere}</button>
+    </div>
+
+    <div class="slider-grid">
+      <div class="slider-control">
+        <label><span>${t.nCalLabel}</span><span class="mono" id="lab-n-val">${state.labNCal.toLocaleString()}</span></label>
+        <input id="lab-n" type="range" min="1000" max="5000" step="500" value="${state.labNCal}" />
+      </div>
+      <div class="slider-control">
+        <label><span>${t.biasLabel}</span><span class="mono" id="lab-bias-val">${Math.round(state.labBias * 100)}%</span></label>
+        <input id="lab-bias" type="range" min="0" max="1.2" step="0.1" value="${state.labBias}" />
+      </div>
+      <div class="slider-control">
+        <label><span>${t.poisonLabel}</span><span class="mono" id="lab-poison-val">${Math.round(state.labPoison * 100)}%</span></label>
+        <input id="lab-poison" type="range" min="0" max="0.25" step="0.05" value="${state.labPoison}" />
+      </div>
+    </div>
+
+    <div class="controls-row">
+      <button class="btn" id="lab-run-btn" ${!state.datasetLoaded || state.labRunning ? 'disabled' : ''}>${state.labRunning ? t.runningBtn : t.runBtn}</button>
+      <span class="status-line" id="lab-progress-text" style="margin:0">${state.labRunning ? state.labProgressText : ''}</span>
+    </div>
     ${
-      state.datasetLoaded
-        ? `
-      <div class="controls-row">
-        <button class="btn secondary" id="lab-preset-srs">${t.presetSrs}</button>
-        <button class="btn secondary" id="lab-preset-en">${t.presetExamNight}</button>
-        <button class="btn secondary" id="lab-preset-sev">${t.presetSevere}</button>
-      </div>
-
-      <div class="slider-grid">
-        <div class="slider-control">
-          <label><span>${t.nCalLabel}</span><span class="mono" id="lab-n-val">${state.labNCal.toLocaleString()}</span></label>
-          <input id="lab-n" type="range" min="1000" max="5000" step="500" value="${state.labNCal}" />
-        </div>
-        <div class="slider-control">
-          <label><span>${t.biasLabel}</span><span class="mono" id="lab-bias-val">${Math.round(state.labBias * 100)}%</span></label>
-          <input id="lab-bias" type="range" min="0" max="1.2" step="0.1" value="${state.labBias}" />
-        </div>
-        <div class="slider-control">
-          <label><span>${t.poisonLabel}</span><span class="mono" id="lab-poison-val">${Math.round(state.labPoison * 100)}%</span></label>
-          <input id="lab-poison" type="range" min="0" max="0.25" step="0.05" value="${state.labPoison}" />
-        </div>
-      </div>
-
-      <div class="controls-row">
-        <button class="btn" id="lab-run-btn" ${state.labRunning ? 'disabled' : ''}>${state.labRunning ? t.runningBtn : t.runBtn}</button>
-        <span class="status-line" id="lab-progress-text" style="margin:0">${state.labRunning ? state.labProgressText : ''}</span>
-      </div>
-      ${
-        state.labRunning
-          ? `<div class="progress-bar"><div class="progress-fill" id="lab-progress-fill" style="width:${state.labProgressPct}%"></div></div>`
-          : ''
-      }
-    `
+      state.labRunning
+        ? `<div class="progress-bar"><div class="progress-fill" id="lab-progress-fill" style="width:${state.labProgressPct}%"></div></div>`
         : ''
     }
 
@@ -555,7 +649,7 @@ function renderLabSection(): void {
       res
         ? `
       <p class="status-line">
-        ${t.calSummary}: <strong>${res.calGenuineMean.toFixed(1)} pts</strong> (vs. pop ${res.popMean.toFixed(1)} pts, shift ${(res.calGenuineMean - res.popMean) >= 0 ? '+' : ''}${(res.calGenuineMean - res.popMean).toFixed(1)} pts) · N_cal=${res.nCal.toLocaleString()} (${res.nPoison} poison) · N_test=${res.nTest.toLocaleString()}
+        ${t.calSummary}: <strong>${res.calGenuineMean.toFixed(1)} pts</strong> (vs. pop ${res.popMean.toFixed(1)} pts, shift ${res.calGenuineMean - res.popMean >= 0 ? '+' : ''}${(res.calGenuineMean - res.popMean).toFixed(1)} pts) · N_cal=${res.nCal.toLocaleString()} (${res.nPoison} poison) · N_test=${res.nTest.toLocaleString()}
       </p>
 
       <div class="metrics-compare">
@@ -595,27 +689,26 @@ function renderLabSection(): void {
 
     <div class="callout">
       <div class="callout-title">${t.attentionTitle}</div>
-      <p>${t.attentionBody}</p>
+      <p>${t.attentionBodyHtml}</p>
     </div>
   `;
 
-  document.getElementById('lab-load-btn')?.addEventListener('click', () => void load25kDataset());
   document.getElementById('lab-run-btn')?.addEventListener('click', () => runLabCalibration());
 
   document.getElementById('lab-preset-srs')?.addEventListener('click', () => {
     state.labBias = 0;
     state.labPoison = 0;
-    renderLabSection();
+    runLabCalibration();
   });
   document.getElementById('lab-preset-en')?.addEventListener('click', () => {
     state.labBias = 1.0;
     state.labPoison = 0.15;
-    renderLabSection();
+    runLabCalibration();
   });
   document.getElementById('lab-preset-sev')?.addEventListener('click', () => {
     state.labBias = 1.2;
     state.labPoison = 0.2;
-    renderLabSection();
+    runLabCalibration();
   });
 
   document.getElementById('lab-n')?.addEventListener('input', (e) => {
@@ -693,7 +786,48 @@ function renderLabSection(): void {
   }
 }
 
-/* ---------------- Section 3: Experiment 12 ---------------- */
+/* ---------------- Section 3: Getting to Enemona (Overview of All 18 Experiments) ---------------- */
+
+function renderJourneySection(): void {
+  const el = document.getElementById('journey');
+  if (!el) return;
+  const t = COPY[state.lang].journey;
+
+  const rowsHtml = t.rows
+    .map((r) => {
+      const cls = r.highlight === 'alert' ? 'row-alert' : r.highlight === 'milestone' ? 'row-milestone' : '';
+      const anchor = `#exp${r.id}`;
+      return `
+        <tr class="${cls}">
+          <td class="exp-id"><a href="${anchor}" style="color:inherit;text-decoration:none">Exp ${escapeHtml(r.id)}</a></td>
+          <td class="exp-ds">${escapeHtml(r.dataset)}</td>
+          <td>${escapeHtml(r.hypothesis)}</td>
+          <td>${escapeHtml(r.result)}<br /><a class="deep-dive-link" href="${anchor}">${t.deepDiveLabel}</a></td>
+        </tr>
+      `;
+    })
+    .join('');
+
+  el.innerHTML = `
+    <h2>${t.title}</h2>
+    <p class="lead">${t.lead}</p>
+    <div class="data-table-wrap">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>${t.colExp}</th>
+            <th>${t.colDataset}</th>
+            <th>${t.colHypothesis}</th>
+            <th>${t.colResult}</th>
+          </tr>
+        </thead>
+        <tbody>${rowsHtml}</tbody>
+      </table>
+    </div>
+  `;
+}
+
+/* ---------------- Experiment 12 ---------------- */
 
 function renderExp12Section(): void {
   const el = document.getElementById('exp12');
@@ -703,7 +837,7 @@ function renderExp12Section(): void {
   el.innerHTML = `
     <h2>${t.title}</h2>
     <p class="subtitle">${t.subtitle}</p>
-    <p class="lead">${t.lead}</p>
+    <p class="lead">${t.leadHtml}</p>
 
     <div class="controls-row">
       <div class="segmented" role="group">
@@ -790,7 +924,7 @@ function renderExp12Section(): void {
   renderGroupedBarChart(chartEl, groups, { yLabel: t.yAxisMae, height: 300 });
 }
 
-/* ---------------- Section 4: Experiment 17 ---------------- */
+/* ---------------- Experiment 17 ---------------- */
 
 function renderExp17Section(): void {
   const el = document.getElementById('exp17');
@@ -801,7 +935,7 @@ function renderExp17Section(): void {
   el.innerHTML = `
     <h2>${t.title}</h2>
     <p class="subtitle">${t.subtitle}</p>
-    <p class="lead">${t.lead}</p>
+    <p class="lead">${t.leadHtml}</p>
 
     <div class="controls-row">
       <select class="select-inline" id="e17-year" aria-label="Year">
@@ -838,7 +972,7 @@ function renderExp17Section(): void {
 
     <div class="callout attention">
       <div class="callout-title">${t.limitTitle}</div>
-      <p>${t.limitBody}</p>
+      <p>${t.limitBodyHtml}</p>
     </div>
   `;
 
@@ -867,7 +1001,6 @@ function renderExp17Section(): void {
     renderExp17Section();
   });
 
-  // Aggregate Exp 17 chart across selected year(s) and area(s)
   const chartEl = document.getElementById('exp17-chart');
   if (chartEl) {
     const years = state.exp17Year === 'all' ? e17.target_years.map(String) : [state.exp17Year];
@@ -920,20 +1053,28 @@ function renderExp17Section(): void {
     });
   }
 
-  // Structural table
+  // Fixed: structural_2021 uses cell.w_bias, cell.m2_old, cell.m3_lean_adaptive directly
   const structEl = document.getElementById('exp17-structural');
   if (structEl) {
     const regimes = e17.structural_2021[state.exp17StructArea] ?? {};
+    const ptRegimeNames: Record<string, string> = {
+      'Inverted -1x': 'Viés Invertido (−1×)',
+      'Middle-Only': 'Apenas Faixa Média',
+      'Bimodal U-Shape': 'Bimodal em U',
+      'Private Schools Only': 'Apenas Escolas Privadas',
+      'Public Schools Only': 'Apenas Escolas Públicas',
+    };
     const rows = Object.entries(regimes)
       .map(([name, cell]) => {
-        const m2 = cell.models.m2_old;
-        const m3 = cell.models.m3_lean_adaptive;
+        const m2 = cell.m2_old;
+        const m3 = cell.m3_lean_adaptive;
         const isPublicAlert = name.toLowerCase().includes('public');
+        const displayName = state.lang === 'pt-BR' ? (ptRegimeNames[name] ?? name) : name;
         return `
           <tr class="${isPublicAlert ? 'row-alert' : ''}">
-            <td>${escapeHtml(name)}</td>
+            <td>${escapeHtml(displayName)}</td>
             <td class="num">${cell.genuine_bias_pts >= 0 ? '+' : ''}${cell.genuine_bias_pts.toFixed(1)}</td>
-            <td class="num">${cell.w_bias_mean.toFixed(2)}</td>
+            <td class="num">${cell.w_bias.toFixed(2)}</td>
             <td class="num">${m2.mae.toFixed(1)} / ${m2.top1_mae.toFixed(1)}</td>
             <td class="num ${isPublicAlert ? 'bad' : ''}"><strong>${m3.mae.toFixed(1)} / ${m3.top1_mae.toFixed(1)}</strong></td>
           </tr>
@@ -956,6 +1097,34 @@ function renderExp17Section(): void {
       </table>
     `;
   }
+}
+
+/* ---------------- Section 6: References & Grounding ---------------- */
+
+function renderReferencesSection(): void {
+  const el = document.getElementById('references');
+  if (!el) return;
+  const t = COPY[state.lang].references;
+
+  const itemsHtml = t.items
+    .map((ref) => {
+      const ext = ref.url
+        ? `<a class="ref-ext" href="${ref.url}" target="_blank" rel="noopener noreferrer">[${escapeHtml(ref.linkLabel ?? 'link')} ↗]</a>`
+        : '';
+      return `
+        <li class="ref-item" id="${ref.id}">
+          <p class="ref-citation">${escapeHtml(ref.citation)}${ext}</p>
+          <p class="ref-note">${escapeHtml(ref.note)}</p>
+        </li>
+      `;
+    })
+    .join('');
+
+  el.innerHTML = `
+    <h2>${t.title}</h2>
+    <p class="lead">${t.lead}</p>
+    <ol class="ref-list">${itemsHtml}</ol>
+  `;
 }
 
 void init();
